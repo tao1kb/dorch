@@ -43,6 +43,8 @@ fi
 
 # 包装命令：凭据/配置/缓存全隔离在 /run/qorch/engines/qianwen，退出即散
 mkdir -p "$DEST/qianwen/.config" "$DEST/qianwen/.cache"
+# qianwen 自己建配置目录时用 0755（实测），凭据在里面，所以由我们收紧到 0700
+chmod 700 "$DEST/qianwen" "$DEST/qianwen/.config" 2>/dev/null || true
 cat >/usr/local/bin/qianwen <<EOF
 #!/bin/sh
 export HOME=$DEST/qianwen

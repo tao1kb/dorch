@@ -17,6 +17,8 @@ QENG=${QENG:-/run/qorch/engines/qianwen}
 export HOME=$QENG XDG_CONFIG_HOME=$QENG/.config XDG_CACHE_HOME=$QENG/.cache
 export QIANWEN_CONFIG_DIR=$QENG
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" 2>/dev/null || true
+# CLI 自建目录是 0755，凭据就躺在里面；这里统一收紧（实测，见 docs/QORCH-PROBE.md）
+chmod 700 "$QENG" "$XDG_CONFIG_HOME" 2>/dev/null || true
 RUN=/run/qorch
 SYNC=/run/ventoy/QORCH
 mkdir -p "$RUN"

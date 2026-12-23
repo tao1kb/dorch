@@ -176,8 +176,17 @@ timeout "$TIMEOUT" qianwen chat create --request "@$REQ" --format json \
 rc=$?
 set -e
 if [ $rc -ne 0 ]; then
-  say "模型调用返回 $rc，stderr："
-  tail -20 "$WORKDIR/err.txt" >&2 || true
+  # qianwen 把错误以 JSON 写到 stderr（rc=2 = AUTH_REQUIRED）。别把"没登录"
+  # 说成"模型没有输出"——那是两件事，用户要能看懂该去做什么。
+  ERRCODE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("error",{}).get("code",""))' \
+            "$WORKDIR/err.txt" 2>/dev/null || true)
+  case "${ERRCODE:-}" in
+    AUTH_REQUIRED)
+      die "还没登录 qianwen：先在安装端扫码，或设置 QIANWEN_API_KEY（qianwen auth login / --api-key）" ;;
+    *)
+      say "模型调用返回 $rc，stderr："
+      tail -20 "$WORKDIR/err.txt" >&2 || true ;;
+  esac
 fi
 [ -s "$RAW" ] || die "模型没有输出"
 
