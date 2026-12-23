@@ -56,6 +56,7 @@ leancrypto
 libgcrypt
 libgcc
 libffi
-nodejs
+qrencode
+freetype2
 noto-fonts-cjk
 inter-font

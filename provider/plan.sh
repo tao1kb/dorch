@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # qorch · archinstall 配置生成
 #
-# 探针 → 提示词 → qianwen chat create → 抽 JSON → 补机械字段 → 安全校验 → archinstall.json
+# 探针 → 提示词 → qoderclicn -p --output-format json → 抽 JSON → 补机械字段 → 安全校验 → archinstall.json
 #
 # 设计原则（审计 2026-12-19 之后）：
 #   - 模型直接产出 archinstall 的 config 结构，字段名用官方的那一套。
@@ -49,16 +49,16 @@ say() { printf '\033[1;34m[qorch]\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m[qorch]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ---------- 0. 前置检查 ----------
-command -v qianwen >/dev/null || die "找不到 qianwen，先跑 qorch-engines（现场拉取）"
+command -v qoderclicn >/dev/null || die "找不到 qoderclicn，先跑 qorch-engines（现场拉取）"
 command -v python3 >/dev/null || die "缺少 python3"
 
-# 认证：有 API Key 就直接用；否则读 auth status 的 authenticated 字段（不用退出码判断）
-if [ -z "${QIANWEN_API_KEY:-${DASHSCOPE_API_KEY:-}}" ]; then
-  qianwen auth status --format json 2>/dev/null \
-    | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("authenticated") else 1)' \
-    || die "未登录且未设 QIANWEN_API_KEY。先执行：qianwen auth login --init-only 扫码授权，再 --complete"
+# qoderclicn 直接使用扫码登录态（<config>/.auth/user）；没有就提前说清楚，
+# 别让调用失败被误诊成"模型没有输出"。
+QODER_CFG=${QODER_CFG:-/run/qoder-cn}
+if [ ! -s "$QODER_CFG/.auth/user" ] && [ -z "${QODERCN_PERSONAL_ACCESS_TOKEN:-}" ]; then
+  die "qoderclicn 未登录：先扫码登录（向导 qorch-login），或运行 qoderclicn login"
 fi
-say "登录态正常"
+say "qoderclicn 登录态已就绪"
 
 # ---------- 1. 探针 ----------
 if [ -z "$HW" ]; then
@@ -105,13 +105,13 @@ rules = """
 7. 不要写 users、root_enc_password、password 之类的凭据字段 —— 密码由向导
    单独写进 creds 文件。你在 JSON 里一旦出现密码字段，草案作废。
 8. hostname 小写字母数字连字符；timezone 用真实时区名；locale_config 里
-   sys_lang 用 en_US、sys_enc 用 UTF-8、kb_layout 用 us。
-   系统 locale 必须是英文：纯文本 TTY 没有 CJK 字形，中文会全变成 ?。
-   桌面中文由 KDE 自己的 plasma-localerc 负责，lvgl 的中文走打包字体，
-   都不依赖系统 locale。
+   sys_lang 用 zh_CN、sys_enc 用 UTF-8、kb_layout 用 us。
+   目标系统语言是简体中文（/etc/locale.conf 为 LANG=zh_CN.UTF-8）；
+   桌面中文和输入法依赖它，lvgl 中文走打包字体。纯文本 TTY 可能缺 CJK 字形，
+   但桌面是主路径，接受这个代价。
 9. bootloader 用 Systemd-boot（UEFI）。kernels 用 ["linux"]。
 10. profile_config：desktop 只能是 KDE Plasma / GNOME / Xfce4，或者 null（不装桌面）。
-    装桌面就配 sddm（KDE）或 lightdm（GNOME/Xfce4）。
+    装桌面就配 sddm（KDE）或 lightdm-gtk-greeter（GNOME/Xfce4）。
     注意：用户在向导里已经现场选过桌面（desktop.choice），你的 desktop 会被
     覆盖成那个选择——不要自作主张给 null，按用户选的写。
     profile_config.gfx_driver 同样由脚本按硬件快照覆盖，你不要填，填了也会被改。
@@ -124,7 +124,7 @@ status、type、mount_options）由脚本补齐，给了也会被覆盖：
   "script": "guided",
   "hostname": "qorch",
   "timezone": "Asia/Shanghai",
-  "locale_config": {"sys_lang": "en_US", "sys_enc": "UTF-8", "kb_layout": "us"},
+  "locale_config": {"sys_lang": "zh_CN", "sys_enc": "UTF-8", "kb_layout": "us"},
   "kernels": ["linux"],
   "bootloader_config": {"bootloader": "Systemd-boot", "uki": false, "removable": false},
   "disk_config": {
@@ -157,66 +157,198 @@ open(sys.argv[2], "w", encoding="utf-8").write(
 PY
 
 say "提示词 $(wc -c < "$PROMPT") 字节，调用模型…"
+PROMPT_TEXT=$(cat "$PROMPT")
 
 # ---------- 3. 调用 ----------
-REQ="$WORKDIR/request.json"
-python3 - "$PROMPT" "$REQ" "${MODEL:-}" <<'PY'
-import json, sys
-prompt = open(sys.argv[1], encoding="utf-8").read()
-body = {"messages": [{"role": "user", "content": prompt}]}
-if sys.argv[3]:
-    body["model"] = sys.argv[3]
-open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False))
-PY
-
+SETTINGS='{"permissions":{"trustDirectories":["/run/qorch","/run/qoder-cn"]},"general":{"enableAutoUpdate":false},"privacy":{"usageStatisticsEnabled":false},"aiCodeStatistics":{"enabled":false},"ui":{"showHomeDirectoryWarning":false}}'
 RAW="$WORKDIR/raw.txt"
+ERR="$WORKDIR/err.txt"
+QARGS=(-p "$PROMPT_TEXT" --output-format json --max-turns 30
+  --no-session-persistence --tools "" --permission-mode default
+  --settings "$SETTINGS")
+if [ -n "$MODEL" ]; then QARGS+=(--model "$MODEL"); fi
 set +e
-timeout "$TIMEOUT" qianwen chat create --request "@$REQ" --format json \
-  > "$RAW" 2>"$WORKDIR/err.txt"
+timeout "$TIMEOUT" qoderclicn "${QARGS[@]}" > "$RAW" 2>"$ERR"
 rc=$?
 set -e
 if [ $rc -ne 0 ]; then
-  # qianwen 把错误以 JSON 写到 stderr（rc=2 = AUTH_REQUIRED）。别把"没登录"
-  # 说成"模型没有输出"——那是两件事，用户要能看懂该去做什么。
-  ERRCODE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("error",{}).get("code",""))' \
-            "$WORKDIR/err.txt" 2>/dev/null || true)
-  case "${ERRCODE:-}" in
-    AUTH_REQUIRED)
-      die "还没登录 qianwen：先在安装端扫码，或设置 QIANWEN_API_KEY（qianwen auth login / --api-key）" ;;
-    *)
-      say "模型调用返回 $rc，stderr："
-      tail -20 "$WORKDIR/err.txt" >&2 || true ;;
-  esac
+  # JSON 模式下 qoderclicn 可能把错误信封写到 stdout（RAW），只打印 stderr 会得到空诊断。
+  # 两边都看，但先脱敏（URL/token/凭据）并截断，避免日志落敏感内容。
+  python3 - "$RAW" "$ERR" "$rc" <<'PY' >&2 || true
+import json, re, sys
+
+raw_path, err_path, rc = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def clean(s):
+    s = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', str(s))
+    s = re.sub(r'https?://\S+', '<url>', s)
+    s = re.sub(r'(?i)\b(machine_token|access_token|refresh_token|id_token|token|api[_-]?key|secret|password|authorization)\b\s*[:=]\s*[^\s,;"]+', r'\1=<redacted>', s)
+    s = re.sub(r'(?i)bearer\s+\S+', 'Bearer <redacted>', s)
+    s = re.sub(r'\bsk-[A-Za-z0-9_-]{6,}', '<redacted>', s)
+    return s.strip()
+
+def clip(s, n=400):
+    s = clean(s)
+    return s if len(s) <= n else s[:n] + '...'
+
+raw = open(raw_path, encoding='utf-8', errors='replace').read()
+err = open(err_path, encoding='utf-8', errors='replace').read()
+env = None
+try:
+    d = json.loads(raw)
+    if isinstance(d, dict):
+        env = d
+except Exception:
+    for line in reversed(raw.splitlines()):
+        line = line.strip()
+        if line.startswith('{'):
+            try:
+                d = json.loads(line)
+                if isinstance(d, dict):
+                    env = d
+                    break
+            except Exception:
+                pass
+
+summary = {
+    "rc": int(rc),
+    "raw_bytes": len(raw.encode('utf-8', 'replace')),
+    "stderr_bytes": len(err.encode('utf-8', 'replace')),
+}
+if isinstance(env, dict):
+    for k in ("type", "subtype", "is_error", "error_code", "terminal_reason"):
+        if k in env:
+            summary[k] = env[k]
+    parts = []
+    errs = env.get("errors")
+    if isinstance(errs, list):
+        parts.extend(clip(x, 300) for x in errs)
+    for k in ("error_message", "error", "result"):
+        v = env.get(k)
+        if isinstance(v, str) and v.strip():
+            s = clip(v, 400)
+            if s not in parts:
+                parts.append(s)
+        elif isinstance(v, dict) and k == "error":
+            s = clip(json.dumps(v, ensure_ascii=False), 400)
+            if s not in parts:
+                parts.append(s)
+    if parts:
+        summary["message"] = " | ".join(parts)[:900]
+    print("[qorch] model error envelope: " + json.dumps(summary, ensure_ascii=False))
+else:
+    if raw.strip():
+        summary["stdout_tail"] = clip(raw[-1200:], 900)
+    print("[qorch] model error summary: " + json.dumps(summary, ensure_ascii=False))
+if err.strip():
+    print("[qorch] model stderr tail: " + clip(err[-1200:], 900))
+PY
+  if grep -qiE 'not logged in|please run /login|login required|auth_required|auth_expired' "$ERR" "$RAW" 2>/dev/null; then
+    die "qoderclicn 未登录或登录已过期：重新扫码登录（qorch-login），或运行 qoderclicn login"
+  fi
+  if grep -qiE 'updating your saved login|CREDENTIAL_LOCK_FAILED' "$RAW" "$ERR" 2>/dev/null; then
+    die "qoderclicn 登录存储被占用（登录流程未正常退出？）：等几秒重试，或重新扫码登录"
+  fi
+  die "qoderclicn 调用失败（rc=$rc），原始响应在 $RAW，见上方诊断"
 fi
 [ -s "$RAW" ] || die "模型没有输出"
 
 # ---------- 4. 抽取 JSON ----------
 CFG_TMP="$WORKDIR/cfg.raw.json"
-python3 - "$RAW" "$CFG_TMP" <<'PY' || die "输出里找不到合法 JSON"
+EXTRACT_ERR="$WORKDIR/extract.err"
+if ! python3 - "$RAW" "$CFG_TMP" "$EXTRACT_ERR" <<'PY'
 import json, re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
 
-# 两种信封都认：
-#   doubao  : {"result":{"content":"..."}}
-#   qianwen : {"meta":{...},"data":{"choices":[{"message":{"content":"..."}}]}}
-try:
-    env = json.loads(text)
-    if isinstance(env, dict):
-        r = env.get("result")
-        if isinstance(r, dict) and isinstance(r.get("content"), str):
-            text = r["content"]
-        elif isinstance(r, str):
-            text = r
-        else:
-            data = env.get("data")
-            if isinstance(data, dict):
-                ch = data.get("choices") or []
-                if ch and isinstance(ch[0], dict):
-                    msg = ch[0].get("message") or {}
-                    if isinstance(msg.get("content"), str):
-                        text = msg["content"]
-except Exception:
-    pass
+raw_path, out_path, err_path = sys.argv[1], sys.argv[2], sys.argv[3]
+raw = open(raw_path, encoding="utf-8", errors="replace").read()
+
+def fail(msg):
+    open(err_path, "w", encoding="utf-8").write(msg + "\n")
+    print(msg, file=sys.stderr)
+    sys.exit(1)
+
+def clean_msg(s):
+    s = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', str(s))
+    s = re.sub(r'https?://\S+', '<url>', s)
+    s = re.sub(r'(?i)\b(machine_token|access_token|refresh_token|id_token|token|api[_-]?key|secret|password)\b\s*[:=]\s*[^\s,;"]+', r'\1=<redacted>', s)
+    s = re.sub(r'(?i)bearer\s+\S+', 'Bearer <redacted>', s)
+    s = re.sub(r'\bsk-[A-Za-z0-9_-]{6,}', '<redacted>', s)
+    return s[:800]
+
+def env_error(env):
+    parts = []
+    errs = env.get("errors")
+    if isinstance(errs, list):
+        parts.extend(str(x) for x in errs if str(x).strip())
+    for k in ("error_message", "error", "result"):
+        v = env.get(k)
+        if isinstance(v, (str, dict)) and v:
+            s = json.dumps(v, ensure_ascii=False) if isinstance(v, dict) else v
+            if s not in parts:
+                parts.append(s)
+    if not parts:
+        for k in ("error_code", "subtype"):
+            if env.get(k):
+                parts.append(str(env[k]))
+    return clean_msg(" | ".join(parts))
+
+def load_env(text):
+    try:
+        d = json.loads(text)
+        if isinstance(d, dict):
+            return d
+    except Exception:
+        pass
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                d = json.loads(line)
+                if isinstance(d, dict):
+                    return d
+            except Exception:
+                pass
+    return None
+
+def write_cfg(obj, how):
+    json.dump(obj, open(out_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+    print("extracted " + how, file=sys.stderr)
+    sys.exit(0)
+
+env = load_env(raw)
+text = raw
+if isinstance(env, dict):
+    if env.get("is_error") is True:
+        fail("qoderclicn 返回错误: %s" % (env_error(env) or "unknown error"))
+    so = env.get("structured_output")
+    if isinstance(so, dict) and "disk_config" in so:
+        write_cfg(so, "structured_output")
+    if isinstance(so, str):
+        try:
+            so_obj = json.loads(so)
+            if isinstance(so_obj, dict) and "disk_config" in so_obj:
+                write_cfg(so_obj, "structured_output")
+        except Exception:
+            pass
+    r = env.get("result")
+    if isinstance(r, str):
+        text = r
+    elif isinstance(r, dict):
+        if "disk_config" in r:
+            write_cfg(r, "result")
+        for k in ("content", "text"):
+            if isinstance(r.get(k), str):
+                text = r[k]
+                break
+    else:
+        # 旧引擎兼容：{"result":{"content":...}} / data.choices[0].message.content
+        data = env.get("data")
+        if isinstance(data, dict):
+            ch = data.get("choices") or []
+            if ch and isinstance(ch[0], dict):
+                msg = ch[0].get("message") or {}
+                if isinstance(msg.get("content"), str):
+                    text = msg["content"]
 
 cands = []
 for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S):
@@ -248,12 +380,14 @@ for c in cands:
     except Exception:
         continue
     if isinstance(obj, dict) and "disk_config" in obj:
-        json.dump(obj, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-        print("extracted", file=sys.stderr)
-        sys.exit(0)
-print("no-json", file=sys.stderr)
-sys.exit(1)
+        write_cfg(obj, "json")
+
+fail("模型输出里找不到含 disk_config 的 JSON")
 PY
+then
+  [ -s "$EXTRACT_ERR" ] && cat "$EXTRACT_ERR" >&2 || true
+  die "模型输出无法解析为 archinstall 配置（登录过期？模型报错？）"
+fi
 
 # ---------- 5. 补机械字段 ----------
 # 这些值不该由语言模型算：uuid、扇区大小、分区起点、dev_path、状态。
@@ -373,6 +507,16 @@ cfg.setdefault("kernels", ["linux"])
 cfg.setdefault("mirror_config", {})
 cfg.setdefault("network_config", {"type": "nm"})
 cfg.setdefault("pacman_config", {"parallel_downloads": 5, "color": False})
+# 目标系统语言固定简体中文：不信任模型偶发写回 en_US，和 stage_bundle 的
+# /etc/locale.conf=zh_CN.UTF-8 保持一致，确认页摘要才不会显示成英文。
+loc = cfg.get("locale_config")
+if not isinstance(loc, dict):
+    loc = {}
+loc["sys_lang"] = "zh_CN"
+loc["sys_enc"] = "UTF-8"
+if not loc.get("kb_layout"):
+    loc["kb_layout"] = "us"
+cfg["locale_config"] = loc
 cfg.pop("users", None)
 cfg.pop("root_enc_password", None)
 cfg.pop("!root-password", None)
@@ -390,11 +534,11 @@ if ! python3 "$HERE/validate.py" "$CFG_TMP" --hw "$HW"; then
 fi
 
 # 按路径注入，不对所有路径都注入同一组包：
-#   nodejs —— 目标系统要接着用 live 里这一版 CLI，CLI 是 node 脚本：两条路都要。
-#   freetype2 + wqy-microhei —— 只有"无桌面"那条路会起 tty9 的 lvgl 界面：
-#     qorch-ui 动态链 libfreetype.so.6（连带 libpng/libbrotli/bzip2/zlib），缺了
-#     开机 tty9 无限重启（实测 61 次）；wqy-microhei 是 UI 写死的字体路径。
-#     桌面路径不启 lvgl 单元，字体由 Plasma/GNOME/Xfce 自己拉，这两包是白装。
+#   qrencode + freetype2 + wqy-microhei —— 只有"无桌面"那条路会起 tty9 的 lvgl
+#     首启界面和二维码：firstboot-login 用 qrencode 画 PNG；qorch-ui 动态链
+#     libfreetype.so.6（连带 libpng/libbrotli/bzip2/zlib），缺了开机 tty9 无限
+#     重启（实测 61 次）；wqy-microhei 是 UI 写死的字体路径。
+#   qoderclicn 是原生二进制，不需要 nodejs；桌面路径不启 lvgl 单元，这三包不装。
 # 这些必须在**封口之前**进包列表——封口是最后一步，封口后一改就 hash 不符、dry-run 拒装。
 # 桌面选择文件：向导写在 /run/qorch/desktop.choice；单测要换路径，留一个覆盖口。
 DESKTOP_CHOICE_FILE=${QORCH_DESKTOP_CHOICE_FILE:-/run/qorch/desktop.choice}
@@ -409,9 +553,9 @@ if choice not in ("kde", "gnome", "xfce"):
     choice = "none"          # 没写/写坏都按无桌面处理，和向导的兜底一致
 c = json.load(open(p, encoding="utf-8"))
 pk = list(c.get("packages") or [])
-need = ["nodejs"]
+need = []
 if choice == "none":
-    need += ["freetype2", "wqy-microhei"]
+    need += ["qrencode", "freetype2", "wqy-microhei"]
 for n in need:
     if n not in pk:
         pk.append(n)
@@ -423,7 +567,7 @@ PY
 # ---------- 5.5 桌面：以现场选择为准 ----------
 # 模型可以自己挑 null，但它看不到用户在向导里选了什么。桌面决定登录管理器和
 # 包组，必须在封口之前写死，否则顶层补齐再补也补不回 sddm/输入法/字体。
-CHOICE="$(cat /run/qorch/desktop.choice 2>/dev/null || echo none)"
+CHOICE="$(cat "${QORCH_DESKTOP_CHOICE_FILE:-/run/qorch/desktop.choice}" 2>/dev/null || echo none)"
 case "$CHOICE" in kde|gnome|xfce|none) ;; *) say "未知 desktop.choice=$CHOICE，按 none 处理"; CHOICE=none ;; esac
 say "桌面选择：$CHOICE"
 
@@ -435,16 +579,20 @@ sys.path.insert(0, here)
 # 显卡档位在 gfx.py 里（可单测，见 tests/test_gfx.py）；plan.sh 只负责调用。
 # 口径：只有整机纯 NVIDIA 才切，AMD/Intel 留在 All open-source。
 from gfx import pick_gfx
+GFX = pick_gfx(hwpath)
 
 c = json.load(open(p, encoding="utf-8"))
+# (profile 名, archinstall 的 greeter 值, systemd 服务名, 追加包)
+# greeter 必须是 archinstall GreeterType 的枚举值：GNOME/Xfce 是
+# "lightdm-gtk-greeter"（"lightdm" 会直接 ValueError），服务名才是 "lightdm"。
 MAP = {
-    "kde":   ("KDE Plasma", "sddm",
+    "kde":   ("KDE Plasma", "sddm", "sddm",
               ["plasma-desktop", "sddm", "pipewire-pulse", "fcitx5-im",
                "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
-    "gnome": ("GNOME", "lightdm",
+    "gnome": ("GNOME", "lightdm-gtk-greeter", "lightdm",
               ["gnome", "lightdm", "pipewire-pulse", "fcitx5-im",
                "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
-    "xfce":  ("Xfce4", "lightdm",
+    "xfce":  ("Xfce4", "lightdm-gtk-greeter", "lightdm",
               ["xfce4", "lightdm", "pipewire-pulse", "fcitx5-im",
                "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
 }
@@ -452,14 +600,14 @@ if choice not in MAP:
     print("desktop: none — 保持无桌面路径（profile_config 不动）", file=sys.stderr)
     sys.exit(0)
 
-name, greeter, add = MAP[choice]
+name, greeter, greeter_svc, add = MAP[choice]
 c["profile_config"] = {
     "gfx_driver": GFX,
     "greeter": greeter,
     "profile": {"main": "Desktop", "details": [name]},
 }
 svc = [s for s in (c.get("services") or []) if isinstance(s, str)]
-for need in (greeter, "NetworkManager"):
+for need in (greeter_svc, "NetworkManager"):
     if need not in svc:
         svc.append(need)
 c["services"] = svc
@@ -471,6 +619,7 @@ c["packages"] = pk
 json.dump(c, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
 print(f"desktop forced: {name} greeter={greeter} gfx_driver={GFX!r} services={svc} pkgs+={len(add)}", file=sys.stderr)
 PY
+
 
 cp "$CFG_TMP" "$OUT"
 # 封口：评审看的是这份，写盘读的也是这份；中间被改就拒装（见 validate.py 注释）

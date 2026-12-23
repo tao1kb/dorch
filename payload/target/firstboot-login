@@ -8,43 +8,84 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 # 每 300ms 轮询 /tmp/qr.png。所以这里只做一件事：没登录就出码，把 PNG 放到
 # /tmp/qr.png，剩下的交给 lvgl 画。
 #
-# 出码方式和 live 一致：qianwen 只给 verification_url，qrgen.js 用 qrcode-generator
-# 出矩阵 + 手写 PNG。
+# 出码：qoderclicn login 给出 device URL（含 machine_token，不写日志），
+# qrencode 画 PNG。登录态看 <config>/.auth/user。
 #
 # 不阻塞系统：无网/出码失败只写原因和状态，退出码不拖到 systemd 失败循环，
 # 用户随时可以 systemctl restart qorch-firstboot 重试。
 set -u
 LOG=/var/log/qorch-firstboot.log
 QR=/tmp/qr.png
-QRGEN=/usr/local/bin/qrgen.js
-CLI=/usr/local/bin/qianwen
-[ -x "$CLI" ] || CLI=/opt/qianwen-cli/node_modules/.bin/qianwen
-QRGEN_LIB=/opt/qianwen-cli/node_modules/qrcode-generator
-mkdir -p /run/qorch
+CLI=/usr/local/bin/qoderclicn
+# 目标机固定用户 arch：登录配置写到 arch 家目录，首启扫码后 arch 里的
+# qodercn / qodercn-web 就能直接用；没有 arch 用户时才退回 root。
+if [ -z "${QODER_CFG:-}" ]; then
+  if id arch >/dev/null 2>&1 && [ -d /home/arch ]; then
+    QODER_CFG=/home/arch/.qoder-cn
+  else
+    QODER_CFG=/root/.qoder-cn
+  fi
+fi
+QODER_RUNTIME=${QODER_RUNTIME:-/run/qoder-runtime}
+export HOME=${HOME:-/root} NO_BROWSER=true XDG_RUNTIME_DIR="$QODER_RUNTIME"
+mkdir -p /run/qorch "$QODER_RUNTIME" 2>/dev/null || true
+chmod 700 "$QODER_RUNTIME" 2>/dev/null || true
 : > /tmp/qr.txt 2>/dev/null || true
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
 state() { printf '%s\n' "$1" > /tmp/qorch-login-state 2>/dev/null || true; }
 
+LOGIN_OUT=""
+LOGIN_IN=""
+LPID=""
+cleanup() {
+  [ -n "${LPID:-}" ] && kill "$LPID" 2>/dev/null || true
+  [ -n "${LOGIN_OUT:-}" ] && rm -f "$LOGIN_OUT" 2>/dev/null || true
+  [ -n "${LOGIN_IN:-}" ] && rm -f "$LOGIN_IN" 2>/dev/null || true
+  rm -f "$QR" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM HUP
+
 online() { ip route get 1.1.1.1 >/dev/null 2>&1; }
+cred_saved() {
+  [ -s "$QODER_CFG/.auth/user" ] && return 0
+  [ -s /home/arch/.qoder-cn/.auth/user ] && return 0
+  return 1
+}
+fix_owner() {
+  case "$QODER_CFG" in
+    /home/arch/*)
+      chmod -R go-rwx "$QODER_CFG" 2>/dev/null || true
+      if id arch >/dev/null 2>&1; then
+        chown -R arch:arch "$QODER_CFG" 2>/dev/null || true
+      fi
+      ;;
+  esac
+}
 signed_in() {
-  # 登录态不随安装继承（凭据绑钥匙串/机器），首启正常都要现扫一次码。
-  # 用户若在系统里自己登录过（或 restart 过本服务），就不该再让他扫一遍。
-  # 判据只认 JSON 的 authenticated 字段：文档明确不要用退出码。
-  _chk() {
-    HOME="$1" timeout 15 "$2" auth status --format json 2>/dev/null | python3 -c '
-import json,sys
-try: d=json.load(sys.stdin)
-except Exception: sys.exit(1)
-sys.exit(0 if d.get("authenticated") is True else 1)' 2>/dev/null
-  }
-  if id arch >/dev/null 2>&1; then
-    _chk /home/arch "$CLI" && return 0
+  # qorch 安装收尾会把 live 里用户亲手登录的 qoderclicn 配置带到
+  # /home/arch/.qoder-cn；这里仍用 status 确认 logged_in=true 才算数
+  # （文件存在不代表会话可用，不记账号输出）。若凭据绑机器/已过期，
+  # 就照旧现扫一次码；用户自己在系统里登录过或 restart 本服务也不会重复扫。
+  cred_saved || return 1
+  qcfg="$QODER_CFG"
+  [ -s "$qcfg/.auth/user" ] || qcfg=/home/arch/.qoder-cn
+  qst=$(timeout 20 "$CLI" --config-dir "$qcfg" status --output json 2>/dev/null) || return 1
+  printf '%s' "$qst" | tr -d '[:space:]' | grep -q '"logged_in":true'
+}
+ensure_qoder_settings() {
+  mkdir -p "$QODER_CFG" 2>/dev/null || true
+  chmod 700 "$QODER_CFG" 2>/dev/null || true
+  # qoderclicn 1.2.4 的 ui.language 未设置时默认英文（不看 LANG），首启落中文默认。
+  if [ ! -e "$QODER_CFG/settings.json" ]; then
+    printf '{"ui":{"language":"zh-CN"}}\n' > "$QODER_CFG/settings.json" 2>/dev/null || true
+    chmod 600 "$QODER_CFG/settings.json" 2>/dev/null || true
   fi
-  _chk /root "$CLI"
+  fix_owner
 }
 
 : > "$LOG"
+ensure_qoder_settings
 say "first boot sign-in"
 
 # 1. 等网。最多 60s，别把首启拖死。
@@ -65,48 +106,102 @@ if signed_in; then
   say "already signed in"
   state "signed-in"
   exit 0
+elif cred_saved; then
+  say "saved credentials present but qoderclicn status is not logged in; requesting a new QR"
 fi
 
-# 2. 出码：init-only 拿 URL → qrgen.js 画 PNG（CLI 自己不出图）。
-say "qianwen auth login --init-only"
-url=$(timeout 40 "$CLI" auth login --init-only --format json 2>/tmp/qr.txt \
-  | python3 -c '
-import json,sys
-try:
-    ev=json.load(sys.stdin)["events"]
-    print([e["verification_url"] for e in ev if e.get("event")=="device_code"][0])
-except Exception: sys.exit(1)')
-if [ -z "${url:-}" ]; then
-  say "no verification_url from the CLI; raw output kept at /tmp/qr.txt"
-  sed -n '1,3p' /tmp/qr.txt >> "$LOG" 2>/dev/null || true
+if ! command -v qrencode >/dev/null 2>&1; then
+  say "qrencode missing; cannot draw QR"
   state "no-qr"
   exit 1
 fi
-if ! QRGEN_LIB="$QRGEN_LIB" node "$QRGEN" "$url" "$QR" 8 >> "$LOG" 2>&1; then
-  say "qrgen failed"
+
+# 2. 启动 login，等它吐出 device URL。输出只在临时文件，不写日志。
+LOGIN_OUT=/tmp/.qoder-login.$$
+LOGIN_IN=/tmp/.qoder-login-in.$$
+: > "$LOGIN_OUT" || exit 1
+chmod 600 "$LOGIN_OUT" 2>/dev/null || true
+printf 'y\n' > "$LOGIN_IN" || exit 1
+chmod 600 "$LOGIN_IN" 2>/dev/null || true
+timeout 320 "$CLI" --config-dir "$QODER_CFG" login < "$LOGIN_IN" > "$LOGIN_OUT" 2>&1 &
+LPID=$!
+
+say "qoderclicn login started"
+url=""
+i=0
+while [ "$i" -lt 120 ]; do
+  url=$(grep -aoE 'https?://[^[:space:]"<>]+' "$LOGIN_OUT" 2>/dev/null \
+        | grep -i '/device' | head -1 | tr -d '\r')
+  [ -n "$url" ] && break
+  kill -0 "$LPID" 2>/dev/null || break
+  i=$((i + 1))
+  sleep 1
+done
+if [ -z "$url" ]; then
+  kill "$LPID" 2>/dev/null || true
+  wait "$LPID" 2>/dev/null || true
+  LPID=""
+  rm -f "$LOGIN_OUT" "$LOGIN_IN"
+  LOGIN_OUT=""; LOGIN_IN=""
+  say "no device URL from qoderclicn login; raw output not logged"
   state "no-qr"
   exit 1
 fi
-chmod 600 "$QR" 2>/dev/null || true
+
+rm -f "$QR" /tmp/qr.new
+if ! qrencode -t PNG32 -o /tmp/qr.new -s 8 -m 4 -l M "$url" >> "$LOG" 2>&1; then
+  kill "$LPID" 2>/dev/null || true
+  wait "$LPID" 2>/dev/null || true
+  LPID=""
+  rm -f "$LOGIN_OUT" "$LOGIN_IN" /tmp/qr.new
+  LOGIN_OUT=""; LOGIN_IN=""
+  say "qrencode failed"
+  state "no-qr"
+  exit 1
+fi
+chmod 600 /tmp/qr.new 2>/dev/null || true
+mv -f /tmp/qr.new "$QR"
 say "qr ready: $QR ($(stat -c%s "$QR" 2>/dev/null) bytes)"
 
-# 3. 等扫码：后台 complete 轮询，前台每 2s 看一次登录态（不走退出码）。
-timeout 320 "$CLI" auth login --complete --timeout 300 >> "$LOG" 2>&1 &
-CPID=$!
+# 3. 等扫码：凭据出现后让 login 自己收尾（释放凭据锁、落完数据），再用 status 确认。
 i=0
-while [ "$i" -lt 160 ]; do
-  if signed_in; then
-    kill "$CPID" 2>/dev/null || true
-    rm -f "$QR"
-    say "signed in"
-    state "signed-in"
-    exit 0
+auth_seen=0
+auth_at=0
+while [ "$i" -lt 150 ]; do
+  kill -0 "$LPID" 2>/dev/null || break
+  if cred_saved; then
+    if [ "$auth_seen" -eq 0 ]; then
+      auth_seen=1
+      auth_at=$i
+      say "sign-in saved; waiting for qoderclicn login to finish"
+    elif [ $((i - auth_at)) -ge 60 ]; then
+      say "qoderclicn login still running 60s after sign-in; stopping it"
+      kill "$LPID" 2>/dev/null || true
+      break
+    fi
   fi
   i=$((i + 2))
   sleep 2
 done
-kill "$CPID" 2>/dev/null || true
+if kill -0 "$LPID" 2>/dev/null; then
+  kill "$LPID" 2>/dev/null || true
+fi
+wait "$LPID" 2>/dev/null || true
+LPID=""
+rm -f "$LOGIN_OUT" "$LOGIN_IN"
+LOGIN_OUT=""; LOGIN_IN=""
+fix_owner
+
+if signed_in; then
+  say "signed in"
+  state "signed-in"
+  rm -f "$QR"
+  exit 0
+fi
 rm -f "$QR"
+if cred_saved; then
+  say "credentials saved but qoderclicn status is not logged in"
+fi
 say "not signed in; retry: systemctl restart qorch-firstboot"
 state "not-signed-in"
 exit 1

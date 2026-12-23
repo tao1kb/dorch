@@ -15,10 +15,10 @@ for f in probe.sh plan.sh validate.py gfx.py; do
 done
 install -d /usr/local/lib/qorch/schema
 
-# 引擎不内置：登录阶段由 /usr/local/bin/qorch-engines 现场拉 qianwen。
-# 这里只核对拉取器和出码器在不在（缺了就等于通道断了）。
-for f in /usr/local/bin/qorch-engines /usr/local/bin/qrgen.js; do
-  [ -e "$f" ] || echo "[qorch] 缺少 $f（qianwen 通道会拉不到）" >&2
+# 引擎不内置：登录阶段由 /usr/local/bin/qorch-engines 现场拉 qoderclicn。
+# 这里核对拉取器在不在（缺了就等于通道断了）；二维码由 qrencode 直接出。
+for f in /usr/local/bin/qorch-engines; do
+  [ -e "$f" ] || echo "[qorch] 缺少 $f（qoder 通道会拉不到）" >&2
 done
 
 # systemd-firstboot 会抢 tty1 弹「Initial Setup」交互页，把向导挡住

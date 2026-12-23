@@ -7,7 +7,7 @@
 
 **界面是 lvgl 画的，不是终端里的选择题。** 进门 `ui_start()` 就 `chvt 9` 起 lvgl，之后每个提问、每张确认页都画在 tty9 上；tty1 的字符输出只当日志，tty2 留一个 root shell 兜底。lvgl 真起不来时向导会退回控制台，并在日志里写 `lvgl front end failed to start` —— 这种降级会留痕，不会假装界面在。2026-12-22 首轮真装的首屏与登录页截图在证据轮次 `2026-12-22-kde-01/shots/`（见文末「证据在哪」）。
 
-> **这一页的读法。** 本页由豆包整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-22。
+> **这一页的读法。** 本页由豆包整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-23（qoderclicn 引擎 + Xfce4 QEMU 安装/目标盘重启 + 确认页摘要 / qodercn 复用）。
 > 全页只用三种记号，看到就知道深浅：
 >
 > | 记号 | 意思 |
@@ -24,8 +24,8 @@
 | --- | --- |
 | 它是什么 | 官方 Arch live + Ventoy 外挂，U 盘上跑向导，装完是一台能开机的 Arch |
 | 谁在干活 | 模型写 `archinstall` 配置；脚本补机械字段、跑校验；`archinstall` 自己装；最后一个键由你按 |
-| 现在能装吗 | 能。KDE 桌面路径已端到端真装跑通，含装后 `seal` 复核（见状态表） |
-| 现在装不了什么 | GNOME / Xfce4 /「保持命令行」三条路径没实装过；`gfx_driver` 只验到字段级，实机拉包未验 |
+| 现在能装吗 | 能。KDE（豆包时期真装）与 Xfce4（2026-12-23 QEMU live 完整安装 + `qoderclicn` bundle + `seal` 复核，随后目标盘不带安装介质冷启动进 Xfce4 中文桌面）均已跑通；确认页新摘要已过截图核对，qoder 登录配置复用已在全新安装后复验（`logged_in:true`）；真机 Ventoy 冷启动、新 payload 目标机中文界面实机验证仍 ⬜（见状态节） |
+| 现在装不了什么 | GNOME /「保持命令行」尚未完整安装复验；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
 | 它不做什么 | 不做自有 ISO、不预置 rootfs、不碰你的密码、不提供"跳过校验"开关 |
 
 ## 它是怎么跑的
@@ -38,21 +38,21 @@ Ventoy 菜单（F6）
       └─ systemd.run=/run/ventoy/QORCH/boot.sh
           ├─ 把 CLI 运行时、探针、向导装进 /usr/local
           └─ qorch-console.service（tty1）
-              ├─ prepare-live.sh      等网络、装 nodejs
+              ├─ prepare-live.sh      等网络、装 qrencode/freetype2
               └─ qorch-wizard
                    入口        起 lvgl，之后全程不再把屏幕交回命令行
                    联网        判活 + 选镜像源
                    就绪检查    CPU 核数、内存、能装的盘有几块
-                   登录        扫 CLI 自己的二维码
+                   登录        扫 qoderclicn 的 device-flow 二维码
                    探针        只读硬件信息 → JSON
                    选盘        列出可装的盘，你挑一块
                    选桌面      KDE / GNOME / Xfce4 / 保持命令行
                    起草        模型直出 archinstall 配置
-                   你审        分区表、包列表打在屏幕上，按 1 才走
+                   你审        中文方案摘要（磁盘/分区/桌面/系统/软件包）画在确认页，按 1 才走
                    账号密码    只进内存和 600 权限的 creds 文件
                    dry-run     archinstall 自己校验这份配置认不认
                    真装        写盘
-                   收尾        把 CLI 运行时搬进新系统
+                   收尾        把 CLI 运行时、登录配置和网页入口搬进新系统
                    完成页      「安装完成，请拔掉 U 盘后重启」
 ```
 
@@ -60,7 +60,7 @@ Ventoy 菜单（F6）
 
 ### 你需要动手的只有五件事
 
-手机扫码登录、选一块盘、选一种桌面、核对分区表和包列表后按确认、设账号密码。装完记得拔 U 盘再重启 —— 不拔会又进安装器，这一点完成页会用整屏提醒你。
+手机扫码登录、选一块盘、选一种桌面、核对确认页上的中文方案摘要（用哪块磁盘及容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别）后按确认、设账号密码。装完记得拔 U 盘再重启 —— 不拔会又进安装器，这一点完成页会用整屏提醒你。安装时用的 `qoderclicn` 二进制与登录配置会一起带进新系统，并放好 `qodercn` / `qodercn-web` 与桌面入口（全新安装后 CLI 免二次下载与免扫码复用已验证，`qodercn` 界面默认简体中文）。
 
 ## 谁负责什么
 
@@ -79,7 +79,7 @@ Ventoy 菜单（F6）
 
 ## 界面源码（2026-12-22 起进仓）
 
-`ui/main.c` 是这块 lvgl 界面的全部代码（1010 行，纯 C，无生成代码），`ui/lv_conf.h` 是它的配置，
+`ui/main.c` 是这块 lvgl 界面的全部代码（1208 行，纯 C，无生成代码），`ui/lv_conf.h` 是它的配置，
 `ui/Makefile` 一条命令重建：
 
 ```sh
@@ -87,13 +87,12 @@ Ventoy 菜单（F6）
 git init ~/lvgl && git -C ~/lvgl remote add origin https://github.com/lvgl/lvgl.git
 git -C ~/lvgl fetch --depth 1 origin 6ec2c47ceed51dd8872a48dd935aecc70fa01ffe
 git -C ~/lvgl checkout FETCH_HEAD
-make -C ui LVGL_DIR=~/lvgl OUT=/tmp/qorch-ui      # built /tmp/qorch-ui (1101552 bytes)
+make -C ui LVGL_DIR=~/lvgl OUT=/tmp/qorch-ui      # built /tmp/qorch-ui (1102104 bytes)
 ```
 
-跟车二进制 `payload/ventoy/qorch-ui`（1101552 字节，md5 `93ade7a50eabf734ccf023e750bae686`）就是这份源码编出来的：
-**体积一致、连编两次稳定**，md5 因编译器版本不同而不同（本机 `gcc 16.2.1` + freetype 26.7.20 重编为
-`8e0eb71df2737ebe97ce9b19a205d0b5`）。所以这里承诺三件事——**可审计**（源码在）、**可重建**（一条 make）、
-**可核对**（`scripts/verify-ui-source.sh --strict` 比对二进制内嵌的 13 个 `/run/qorch` 路径与源码是否完全一致）；
+跟车二进制 `payload/ventoy/qorch-ui`（1102104 字节，md5 `63bbcb82125f6903b7f1a32bf044e05f`）由当前源码编出；
+**体积一致、连编两次稳定**，md5 因编译器版本不同而不同。所以这里承诺三件事——**可审计**（源码在）、
+**可重建**（一条 make）、**可核对**（`scripts/verify-ui-source.sh --strict` 比对二进制内嵌的 14 个 `/run/qorch` 路径与源码是否完全一致）；
 不承诺"任何机器编出同一个 md5"，那要钉死工具链，属于 reproducible builds 的范畴。
 
 细节与依赖见 [`docs/BUILD-UI.md`](docs/BUILD-UI.md)。
@@ -103,11 +102,17 @@ make -C ui LVGL_DIR=~/lvgl OUT=/tmp/qorch-ui      # built /tmp/qorch-ui (1101552
 - **包管理器镜像只有一个出处**：`payload/ventoy/mirror.conf`，`boot.sh` 与 `prepare-live.sh` 都读它。
   临时换源不用改文件，Ventoy 启动项加内核参数 `qorch.mirror=https://…/archlinux` 即可覆盖。
   不做"自动测速选源"——live 里没有可信基准，选错比选慢更糟。
-- **CLI 版本跟随上游，但先验后用**：查 registry latest → 发布不满 2 小时就跳过 → 装完自检 →
-  不行回退 `CLI_PIN`。**不提供 npm lockfile**，代价说清楚：装机那一刻拿到的是"当时最新且已满 2 小时"
-  的版本，**不是**可复现的固定版本。要固定就失去"现场拉取、不钉死旧版本"的前提，这是有意的取舍。
+- **CLI 版本钉死并校验**：`qoderclicn 1.2.4`，现场从 `static.qoder.com.cn` 下载，校验钉死的 sha256 后落 tmpfs；
+  失败 fail-closed，不假装登录可用。不再走 npm，也不需要 nodejs。
+- **带宽复用**：校验过的安装包会在 Ventoy 数据盘可写且剩余 ≥100 MiB 时缓存到 `/run/ventoy/QORCH/cache`
+  （每次复用前重新校验 sha256，坏缓存重下，空间不足退回 tmpfs），同一张盘重复安装不再下第二遍 ~92 MB。
+  安装收尾把 `qoderclicn` 二进制与 live 登录配置复制给目标用户 `arch`（`~/.qoder-cn`，0700、go-rwx，
+  清理 tmp/logs/凭据事务锁），并建好 `qodercn`、`qorch-cli`、`qodercn-web` 与桌面入口；
+  `qodercn-web` 手动启动 `qoderclicn remote-control` 供 `https://qoder.cn/agents` 配对使用，
+  **不自动常驻**，也不额外安装浏览器包。`qodercn` 的 `~/.qoder-cn/settings.json` 默认写入
+  `ui.language=zh-CN`（1.2.4 未设置时强制英文，不看 `LANG`），用户显式改过的语言不覆盖。
 - **界面上屏是正向白名单**（`payload/ventoy/ui-filter.sh`）：只放行我方带时间戳的行、`!!` 错误行、
-  npm 安装汇总、二维码契约行和几个已知状态句，其余一律不上屏，再叠一层凭据字样硬拒。
+  几个已知状态句，其余一律不上屏，再叠一层凭据/URL/token 字样硬拒。
 - 逐条处置见 [`docs/review-decisions.md`](docs/review-decisions.md)；未闭环项在那份文档末尾照实列着。
 
 ## 想手动来一遍
@@ -133,10 +138,10 @@ archinstall --config archinstall.json --creds creds.json
 
 1. **`validate.py`（fail-closed）**：目标盘必须在探针结果里、容量 ≥ 20GiB、盘上无分区被挂载、`wipe=true`、ESP 是第一个分区且是 fat32 挂 `/boot`、挂载点在白名单里、包名过字符集、配置里一旦出现密码字段直接否决。
 2. **`archinstall --dry-run`**：它说这份配置不认，就停。认不出来的配置写下去，就是一块装到一半、开不了机的盘。
-3. **你**：分区表和包列表打印在屏幕上，按 1 才继续。
+3. **你**：确认页给 6 行以内自然语言摘要（用哪块磁盘及容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别），核对后按 1 才继续。
 4. **不猜**：模型拿不到密码，也决定不了目标盘 —— 盘是你在"选盘"那一步选的。
 
-## 状态（2026-12-22）
+## 状态（2026-12-23）
 
 先摆验过的，再摆没验的，最后摆验过但有边界的。✅ 后面都写出处；写不出出处的，不算。
 
@@ -153,21 +158,25 @@ archinstall --config archinstall.json --creds creds.json
 | 目标系统里 CLI 可执行 | ✅ `doubao --version` → `doubao 2.48.2`，`$ORIGIN` 布局完整 |
 | 首启扫码 → 链路验证 | ✅ 扫完 `auth status` 报出用户 ID（号码不在此贴），`doubao -p "…"` 返回 `OK` |
 
-### 二、桌面与中文：KDE 已验，其余三条没跑过
+### 二、桌面与中文：KDE / Xfce4 安装链路已验，其余两条没跑过
 
 | 项 | 状态 |
 | --- | --- |
 | 安装期桌面四选一 · KDE 路径 | ✅ 实装：`archinstall.json` 里 `greeter=sddm`、`profile={"main":"Desktop","details":["KDE Plasma"]}`（强制覆盖模型输出） |
-| ↳ GNOME / Xfce4 /「保持命令行」 | ⬜ 代码写了，`lightdm` 映射一次都没跑过 |
+| ↳ Xfce4（QEMU live 完整安装 + 目标盘重启） | ✅ 2026-12-23 真装走通：`archinstall` 完成、`seal=ok`，目标盘 Xfce4/lightdm/`zh_CN.UTF-8` 与 `qoderclicn 1.2.4`、machine 记录齐全，桌面路径跳过 lvgl 首启单元；随后只接 OVMF + 目标盘冷启动（不带 `-kernel`/ISO/Ventoy 数据盘），截图确认直接进 Xfce4 中文桌面（目标盘为本次安装产物） |
+| ↳ GNOME /「保持命令行」 | ⬜ 代码写了，尚未完整安装复验 |
 | 目标机首启进图形登录页 | ✅ 冷启动直接到 `sddm` 中文页「选择用户并输入密码」，不再是 tty9 lvgl |
 | 桌面中文 | ✅ Kicker 全中文（常用应用程序 / 全部应用程序 / 帮助 / 工具 / 开发 / 系统 / 影音 / 常用位置 / 睡眠 / 重启 / 关机 / 会话）。`/etc/locale.conf` 只写 `LANG=zh_CN.UTF-8` —— 多写一行 `LC_MESSAGES=C.UTF-8` 就会把 gettext 优先级顶掉，这是本次踩实的根因 |
 | 中文输入法 | ✅ fcitx5 + 拼音：键入 `nihao` 出候选「你好 / 你毫 / 你号 / 你耗」 |
 | 目标机启用的单元 | ✅ `multi-user.target.wants` 只有 `NetworkManager.service` 与 `remote-fs.target`，**没有** lvgl / firstboot 登录单元 |
 | 无桌面路径的 lvgl 登录页 | ✅ tty9 常驻，中文零方块（`freetype2` + `wqy-microhei` + 1.09MB 二进制）。**只管「保持命令行」的机器**，桌面路径不启用 |
-| 目标系统首启出码 | ✅ `doubao-firstboot.service` 未登录即 `doubao login --qr=png`，PNG 落到 `/tmp/qr.png`，lvgl 300ms 轮询画成卡片。同样**只管「保持命令行」的机器** |
-| 双语契约 | ✅ TTY 与日志走英文（`LANG=C.UTF-8` + `LC_MESSAGES`），第三方 CLI 的中文只进 `/var/log/…` 与 `/run/qorch/last-error.txt`，屏幕只出英文摘要；lvgl 中文不受影响 |
-| UI 文案重编 | ✅ 中性文案已重编为 `qorch-ui`（内嵌 13 个 `/run/qorch` 路径，`strings` 核过 0 条旧路径）；**源码已进仓**（`ui/main.c` + `ui/lv_conf.h` + `ui/Makefile`），`make` 可重建同体积二进制 |
+| 目标系统首启出码 | ⬜ `qorch-firstboot.service` 调 `firstboot-login`：已登录则跳过，否则 `qoderclicn login` 出码，PNG 落到 `/tmp/qr.png`，lvgl 300ms 轮询画成卡片；仅「保持命令行」路径，待 VM/实机复验 |
+| 双语契约 | ✅ live 环境与脚本/日志文案走英文（`LANG=C.UTF-8` + `LC_MESSAGES`），第三方 CLI 的中文只进 `/var/log/…` 与 `/run/qorch/last-error.txt`；目标系统 `/etc/locale.conf` 固定 `LANG=zh_CN.UTF-8`（桌面与输入法中文），纯文本 TTY 缺 CJK 字形的代价已接受 |
+| UI 文案重编 | ✅ 中性文案已重编为 `qorch-ui`（内嵌 14 个 `/run/qorch` 路径）；**源码已进仓**（`ui/main.c` + `ui/lv_conf.h` + `ui/Makefile`），`make` 可重建同体积二进制 |
 | ↳ UI 真实渲染（live 的 tty9） | ✅ 2026-12-22 首轮端到端：首屏「准备您的 CLI」与登录页「登录您的 CLI 账号」无方块、心跳在动（证据轮次 `2026-12-22-kde-01/shots/01`、`shots/03`，见文末「证据在哪」）；`ui_start()` 进门即 `chvt 9` |
+| 确认页配置摘要 | ⚠️ 自然语言 5 行摘要（40G 磁盘/启动分区+系统分区/XFCE/账号/软件包类别），单测通过；2026-12-23 全新 QEMU live 确认页截图已核（`review-zh.png`，显示系统语言：简体中文，页面无 /dev/vdb、/boot、fat32、btrfs 等代码），完整全新安装复验待完成；UI 清单 6 行并过 `verify-ui-source.sh --strict` |
+| qodercn 复用与网页入口 | ⚠️ `stage_bundle` 复制 `/run/qoder-cn` → `/home/arch/.qoder-cn`（0700/go-rwx、去 tmp/logs/锁）、建 `qodercn`/`qorch-cli` 别名、`qodercn-web`（`qoderclicn remote-control`）、桌面「Qoder CLI」「Qoder 网页 / 手机远程」与 SUMMARY 说明，源码/单测通过；2026-12-23 QEMU 全新安装后目标机 `qodercn status --output json` 返回 `logged_in:true`（`auth_source=local`、`login_method=browser`），CLI 免扫码复用 ✅；`ui.language=zh-CN` 默认中文已写入 live/目标/首启配置与单测（隔离 HOME 实测 TUI 中文），新 payload 全新安装实机验证 ⬜；remote-control 实际配对与远程执行 ⬜ |
+| Ventoy 缓存复用安装包 | ⚠️ 本地 HTTP 单测通过（首次存缓存、命中死端口也成功且零下载、坏缓存重下、空间不足退回 tmpfs）；真 Ventoy 盘 ≥100 MiB 场景待实机复验 ⬜ |
 
 ### 三、安全、配置与发布：验过的
 
@@ -184,7 +193,7 @@ archinstall --config archinstall.json --creds creds.json
 
 | 项 | 现状 |
 | --- | --- |
-| GNOME / Xfce4 /「保持命令行」三条路径 | ⬜ 代码已写，`lightdm` 映射没跑过，一次安装都没做过 |
+| GNOME / Xfce4 /「保持命令行」三条路径 | ⚠️ Xfce4 已于 2026-12-23 QEMU live 完整安装并目标盘冷启动进桌面，qodercn 登录配置复用已在全新安装后复验；确认页新摘要已过截图核对，含默认中文配置的新 payload 待全新安装实机复验；GNOME 与「保持命令行」仍未完整安装复验，⬜ |
 | `gfx_driver` 实机拉包 | ⬜ 字段级 12 个用例全对（TU/GA/AD/GB → `nvidia-open` 内核模块；Pascal / 认不出代号 → `nouveau`；AMD / Intel / 混合显卡 / 无 GPU / probe 损坏 → `All open-source`）。但 QEMU 的 GPU 是虚拟设备，探针拿不到真厂商名，所以**没在真机上验过拉包**。AMD 与 Intel 不切分支：`All open-source` 已含其驱动共 11 个包，Intel 分支 6 个、AMD 分支 4 个，切过去是减配 |
 | `ksecretd` 首启崩溃 | ⬜ 2026-12-22 全新安装里仍崩两次（pid 930/943，SIGABRT + core）。根因在目标机 journal 里查实：`pam_kwallet5: Couldn't create directory: /home/arch/.local/share/kwalletd because: 13-权限不够` → `ksecretd: Cannot create wallet save location!`。真正的漏洞不是"没 chown"，而是 **chown 的时机**：`chown -R 1000:1000 $HOME` 跑在 locale / 输入法那一段，`~/.local` 那时还不存在；`~/.local/share` 是后面 CLI 段用 root `install -d` 建的，属主又成 `root:root`。本轮已在该 `install -d` 后补 `chown 1000:1000 ~/.local ~/.local/share`，**代码已改，待下一轮全新安装复验** —— 这一行在你看到复验记录之前，不算已验 |
 | fcitx「Wayland 诊断」弹窗 | ⬜ 2026-12-22 全新安装里仍弹。安装流程确实写了 `~/.config/kwinrc` 的 `[Wayland] InputMethod=/usr/share/applications/org.fcitx.Fcitx5.desktop`（盘上已核对），`/etc/environment` 四行也齐，弹窗照旧。弹窗自己的文案是「检测到设置了 GTK_IM_MODULE 和 QT_IM_MODULE 而且 Wayland 输入法前端正在正常工作」，**触发源更像 `/etc/environment` 里那四行**（Wayland 前台已经在工作，`GTK_IM_MODULE`/`QT_IM_MODULE` 反而多余），与 `kwinrc` 那行无关。这一条只做了归因、**没有改代码**：动的是中文输入路径，得有一轮全新安装 + 中文输入复验才敢改 |
@@ -197,22 +206,28 @@ archinstall --config archinstall.json --creds creds.json
 | 首启扫码闭环 | ⚠️ QMP / HMP / VNC 键盘注入全都失败过，扫码是**人工值守真验**，不宣称全自动 |
 | CLI 风控 | ⚠️ 曾遇 `Access denied`、设备 ID 变化、`login_required`；风控期间由作者用 CodeBuddy 继续本地验证，衍生品是独立仓 **cbrch**，本仓运行时定位不变 |
 
-> **2026-12-23 起引擎换了。** 本项目已从"豆包 CLI"切到**单引擎 qianwen CLI**（现场从 npm 拉，
-> 约 7 MiB 下载 / 25 MiB 落盘），登录走 `qianwen auth login --init-only` 的 device flow，
-> 二维码由 `payload/ventoy/qrgen.js` 生成。下面这一节写于 dorch 时期、用的是 doubao CLI，
-> **保留作证据记录，不代表当前实现**；当前口径见 `docs/ENGINES.md`。
+> **2026-12-23 起引擎最终切到 qoderclicn（Qoder CN CLI 1.2.4）。** 现场从 `static.qoder.com.cn`
+> 拉原生二进制并校验 sha256（约 91.6 MB 下载 / 205 MiB 落盘，tmpfs），登录走 `qoderclicn login`
+> 的 device flow，授权 URL 由 `qrencode` 画成 PNG；不再需要 nodejs/npm，也不再要求 API Key。
+> 下面这一节写于 dorch 时期、用的是 doubao CLI，**保留作历史记录，不代表当前实现**；
+> 当前口径见 `docs/ENGINES.md` 与 `docs/QORCH-PROBE.md`。
+>
+> **qoder 登录配置复用（2026-12-23 晚起）**：上面"登录态不搬"是 doubao CLI 时期的历史结论。
+> 按用户要求，qoderclicn 的 live 登录配置现在由 `stage_bundle` 复制给目标用户 `arch`
+> （`/home/arch/.qoder-cn`，0700、go-rwx、清 tmp/logs/事务锁），目标机 `qodercn` / `qodercn-web`
+> 直接沿用同一账号；2026-12-23 QEMU 全新安装复验目标机 `qodercn status --output json` 返回
+> `logged_in:true`，无需二次扫码。若配置失效，「保持命令行」路径的 `firstboot-login` 仍会回到扫码流程。只复制配置，不打印内容、
+> 不写日志、不写 Ventoy 盘。
 
 ## 目标系统首启登录（三步自动跑，扫码那一下要人）
 
 > 适用范围：**选择「保持命令行」的机器**。选了桌面（KDE / GNOME / Xfce4）的机器不进这条链，装完直接由 `sddm` / `lightdm` 接管登录。
 
 1. `qorch-ui.service`（目标机）/ `qorch-ui-live.service`（live）起 lvgl 到 tty9，先显示"等待您自备的 CLI 生成二维码…"。
-2. `qorch-firstboot.service`（oneshot）跑 `/usr/local/lib/qorch/firstboot-login`：等网（最多 60s，失败写 `no-network` 到 `/tmp/doubao-login-state`，**不阻塞系统**）→ `doubao auth status` 已登录就直接退出 → 否则 `doubao login --qr=png`，把 CLI 打印的 `QR_IMAGE=` 路径 `install -m600` 到 `/tmp/qr.png`。
-3. lvgl 每 300ms `access("/tmp/qr.png")`，文件出现即重画卡片；扫完 CLI 退出，脚本 `rm` 掉 PNG（二维码已经失效，留着没用），再判终态。没扫成 → 日志写原因，`systemctl restart doubao-firstboot` 重试。
+2. `qorch-firstboot.service`（oneshot）跑 `/usr/local/lib/qorch/firstboot-login`：等网（最多 60s，失败写 `no-network` 到 `/tmp/qorch-login-state`，**不阻塞系统**）→ 若安装收尾复制来的 `/home/arch/.qoder-cn` 存在且 `qoderclicn status --output json` 报 `logged_in:true`，直接写 `signed-in` 退出 → 否则 `qoderclicn login` 打印 device URL，`qrencode` 画 `/tmp/qr.png`（URL 只进 0600 临时文件，不写日志）。
+3. lvgl 每 300ms `access("/tmp/qr.png")`，文件出现即重画卡片；扫完 CLI 退出，脚本 `rm` 掉 PNG（二维码已经失效，留着没用），再用 `status` 确认登录态。没扫成 → 日志写原因，`systemctl restart qorch-firstboot` 重试。
 
-凭据只落本地：`/root/.local/share/doubao_cli`（0700，内含 `keys/` 0700），不写镜像、不进仓库。
-
-> **测试说明**：这条扫码链路是作者拿个人使用的**豆包 App** 扫的（人工值守真验），所以证据里的扫码/账号信息来自那次实测。产品本身不绑定任何特定 App —— CLI 由你自备，用哪个 App 扫由你决定；这里提到豆包 App 只为说明测试环境，不构成产品依赖或背书。
+凭据只落本地：live 的 `/run/qoder-cn`（tmpfs，0700）与目标用户 `/home/arch/.qoder-cn`（0700、go-rwx，仅由安装收尾从 live 复制），不写镜像、不进仓库、不写 Ventoy 盘。
 
 ## 已经结的案：凭证继承为什么不做
 
@@ -253,7 +268,7 @@ archinstall --config archinstall.json --creds creds.json
 
 1. **依赖中立**：只用 Arch 官方仓库的包，不引 AUR、不加第三方源；`archinstall` 是引擎，本项目不 fork、不 patch 它。系统里装什么，由官方仓库的包名决定。
 2. **第三方二进制不进仓库**：CLI 运行时（`runtime/app/`，二进制 + 私有 `.so`）由你自备，已在 `.gitignore` 里；仓库只放我们自己写的脚本、探针和界面代码。
-3. **隐私 / 凭据**：登录 token 只落本机 `~/.local/share/doubao_cli`（目录 0700、`keys/*.key` 0600），不进镜像、不进仓库。扫码之前不写任何本机凭据；登录与模型请求由**你自备的 CLI** 直接与对应服务商通信，条款与隐私政策由你和该服务商之间的约定决定，本项目不代为承诺、不代持凭据。
+3. **隐私 / 凭据**：仓库与镜像不预置任何 token 或凭据。qoderclicn 登录 token 只落 live 的 tmpfs `/run/qoder-cn` 与目标用户家目录 `/home/arch/.qoder-cn`（0700、go-rwx，仅在你亲手扫码登录后由安装收尾复制，复制过程不打印、不写日志、不写 Ventoy 盘），不进镜像、不进仓库。登录与模型请求由**你自备的 CLI** 直接与对应服务商通信，条款与隐私政策由你和该服务商之间的约定决定，本项目不代为承诺、不代持凭据。
 4. **数据丢失免责**：安装是整盘擦除（`wipe=true`）。写盘前必须过 schema 白名单、屏幕上的确认页、`archinstall --dry-run`，以及配置封口复核（`.sha256`，评审后配置被改即拒装）。这几道门不提供"跳过"。盘上原有数据请自行备份，本项目不承担数据丢失责任。
 5. **不绕认证 / 风控**：登录一律走 CLI 自己的扫码流程，不伪造二维码、不代持 token、不重放会话、不自动代替用户做账号操作。跳过登录的后果只有一个：装完系统，你自备的 CLI 用不了。
 6. **商标 / 第三方名称声明**：qorch 不是 Arch Linux 官方项目，未获 Arch Linux 项目背书；本项目与任何第三方 CLI / App 的提供方也无隶属、赞助或背书关系。"Arch Linux" 及各第三方产品名是各自所有者的商标，这里只作事实描述。UI 口径与之一致：登录页标题是"登录您的 CLI 账号"，App 只写"使用对应手机 App 扫码"，并在同一屏用小字注明"第三方名称 / App 仅用于说明兼容性，本项目与相关公司无隶属、赞助或背书关系"。对外文案不把第三方品牌当作操作主体。
@@ -274,7 +289,7 @@ archinstall --config archinstall.json --creds creds.json
 qorch/
 ├── provider/            逻辑唯一源（probe / plan / validate；build.sh 同步到 profile）
 │   ├── probe.sh         只读硬件探针 → JSON
-│   ├── plan.sh          探针 → 提示词 → doubao -p → 抽取 → 补机械字段 → 校验
+│   ├── plan.sh          探针 → 提示词 → qoderclicn -p → 抽取 → 补机械字段 → 校验
 │   └── validate.py      写盘前的安全门禁（设备/容量/挂载/分区/包名）
 ├── profile/             archiso profile（形态 C，非主路径；构建时由 provider 同步）
 ├── payload/ventoy/      U 盘根内容
@@ -283,10 +298,12 @@ qorch/
 │   ├── qorch-wizard     向导（脚本真源在 profile/airootfs/usr/local/bin/）
 │   ├── ui.sh            终端 UI 组件
 │   ├── status.sh        底栏遥测
-│   ├── login.sh         登录（二维码由 CLI 自己出）
-│   ├── prepare-live.sh  等网络、装 nodejs
+│   ├── login.sh         登录（qoderclicn device URL → qrencode PNG）
+│   ├── prepare-live.sh  等网络、装 qrencode/freetype2
+│   ├── pull-engines.sh  拉取/校验/缓存 qoderclicn
+│   ├── qoderclicn-shim  目标机 qoderclicn 包装/按需下载
 │   └── QORCH/           生成物（make-ventoy-payload.sh 产出，不入库）
-├── payload/target/      装进目标系统的单元与脚本（首启登录、lvgl 服务）
+├── payload/target/      装进目标系统的单元与脚本（首启登录、lvgl 服务、qodercn-web 入口）
 ├── runtime/             CLI 运行时（第三方二进制，不入库，由你自备）
 ├── scripts/
 │   ├── build.sh             mkarchiso 构建（形态 C）

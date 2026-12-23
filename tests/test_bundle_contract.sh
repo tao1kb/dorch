@@ -49,8 +49,8 @@ need_file "probe.sh" "$QORCH_RUN_DIR/wizard.log"
 # 4) 代码层面：必需产物的落地不再带 `|| true`
 grep -q 'install -Dm755 /usr/local/lib/qorch/probe.sh.*|| true' "$W" \
   && ng "probe.sh 仍带 || true" || ck
-grep -q 'install -Dm755 /usr/local/bin/doubao.*|| true' "$W" \
-  && ng "doubao 壳仍带 || true" || ck
+grep -q 'install -Dm755 "$PV"/qoderclicn-shim.*|| true' "$W" \
+  && ng "qoderclicn-shim 仍带 || true" || ck
 grep -q 'install -Dm644 "$PV"/qorch-ui.service.*|| true' "$W" \
   && ng "qorch-ui.service 仍带 || true" || ck
 

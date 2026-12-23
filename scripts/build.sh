@@ -17,13 +17,13 @@ install -m 755 "$ROOT"/provider/plan.sh  "$PROFILE/airootfs/usr/local/lib/qorch/
 install -m 755 "$ROOT"/provider/validate.py "$PROFILE/airootfs/usr/local/lib/qorch/"
 install -m 644 "$ROOT"/provider/gfx.py "$PROFILE/airootfs/usr/local/lib/qorch/"
 
-echo "== 2/5 引擎不内置（qianwen 在登录阶段现场拉，约 7 MiB 下载）=="
-# qorch 的取舍：U 盘里只放拉取器和出码器，不放任何 CLI 运行时。
-# 好处是不用每版重打镜像、也不会把 338MB 的旧树带进目标机；
-# 代价是首次登录要联网（prepare-live 已经保证 nodejs/npm 在位）。
+echo "== 2/5 引擎不内置（qoderclicn 在登录阶段现场拉，约 100 MiB 下载 / 205 MiB 落盘）=="
+# qorch 的取舍：镜像里只放拉取器，不放任何 CLI 运行时。
+# 好处是不用每版重打镜像、也不会把 205MB 的树带进 live；
+# 代价是首次登录要联网（prepare-live 已经保证 qrencode/freetype2 在位，
+# 架构上不再需要 nodejs/npm）。
 install -m 755 "$ROOT"/payload/ventoy/pull-engines.sh "$PROFILE/airootfs/usr/local/bin/qorch-engines"
-install -m 644 "$ROOT"/payload/ventoy/qrgen.js "$PROFILE/airootfs/usr/local/bin/qrgen.js"
-echo "   拉取器：/usr/local/bin/qorch-engines；出码器：/usr/local/bin/qrgen.js"
+echo "   拉取器：/usr/local/bin/qorch-engines"
 
 echo "== 3/5 清理旧工作区 =="
 rm -rf "$WORK"

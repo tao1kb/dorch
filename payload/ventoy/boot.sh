@@ -8,29 +8,14 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 #    （不能挂 /mnt：archinstall 的安装根就在 /mnt，会互相覆盖）。
 #
 # 它只做四件事：让 live 能装包 → 把 CLI 运行时和安装器放到位 → 起向导 → 留日志。
-# 不打 ISO、不改官方 rootfs。整机只用两个 VT：tty1 向导/qianwen CLI，tty2 root shell。
+# 不打 ISO、不改官方 rootfs。整机只用两个 VT：tty1 向导/CLI，tty2 root shell。
 set -u
 
-# 脚本优先走 9p 共享（宿主目录直接映射进 guest）：迭代期改完就生效，不用重灌镜像。
-# 共享没挂上时回落到 Ventoy 盘上的那份。
-mkdir -p /run/payload 2>/dev/null || true
-if mount -t 9p -o trans=virtio,version=9p2000.L payload9p /run/payload 2>/dev/null \
-   && [ -d /run/payload/QORCH ]; then
-  P=/run/payload/QORCH
-  echo "payload: 9p share (host)"
-  # agent 的启动点不在这里：prepare-live.sh 负责（它能用独立 systemd unit 起，
-  # 不会被 console.service 的 cgroup 收掉）。boot.sh 只管挂 9p。
-
-  # 自检入口：共享目录里放 debug.sh，启动就跑，结果写回 debug.out。
-  # 迭代期靠这个看现场，不再靠截图、也不用重灌镜像。
-  if [ -f "$P/debug.sh" ]; then
-    echo "debug.sh: running -> $P/debug.out"
-    sh "$P/debug.sh" > "$P/debug.out" 2>&1 &
-  fi
-else
-  P=${P:-/run/ventoy/QORCH}
-  echo "payload: ventoy disk"
-fi
+# payload 只从 Ventoy 数据分区读。旧版尝试挂 9p 宿主共享（payload9p）作迭代调试，
+# 真机和 QEMU 里都没有这个通道，只会在内核日志里刷
+# "9pnet_virtio: no channels available for device payload9p"。已删除。
+P=/run/ventoy/QORCH
+echo "payload: ventoy disk"
 RUN=/run/qorch
 mkdir -p "$RUN"
 # 日志直接落 Ventoy 盘：live 里卡住时宿主 mtype 就能读，不用猜
@@ -61,18 +46,21 @@ if ! pacman-key --list-keys >/dev/null 2>&1; then
   pacman-key --populate archlinux
 fi
 
-# 2. 安装器本体 + 千问引擎工具
-#    引擎不内置（qoder 204M / qwen 313M / qianwen 25M 全塞进 U 盘既大又不保鲜）。
-#    只放拉取脚本，登录前由 login.sh 现场拉 qianwen；登录态落在 tmpfs。
+# 2. 安装器本体 + qoder 引擎工具
+#    引擎不内置（qoderclicn 约 205M，塞进 U 盘既大又不保鲜）。
+#    只放拉取脚本，登录前由 login.sh 现场拉 qoderclicn；登录态落在 tmpfs。
 install -d /usr/local/lib/qorch /usr/local/bin
 cp -a "$P"/provider/. /usr/local/lib/qorch/
 chmod 755 /usr/local/lib/qorch/probe.sh /usr/local/lib/qorch/plan.sh \
           /usr/local/lib/qorch/validate.py
 install -m 755 "$P"/pull-engines.sh /usr/local/bin/qorch-engines
-install -m 644 "$P"/qrgen.js /usr/local/bin/qrgen.js
 
-# 引擎运行根：凭据/配置/缓存全在这里，退出即散，不进镜像也不进装好的系统
-install -d /run/qorch/engines/qianwen/.config /run/qorch/engines/qianwen/.cache
+# 引擎运行根：凭据/配置/缓存全在 /run（tmpfs），退出即散，不进镜像也不进装好的系统
+install -d /run/qorch/engines /run/qoder-cn /run/qoder-runtime
+chmod 700 /run/qoder-cn /run/qoder-runtime 2>/dev/null || true
+# qoderclicn 1.2.4 未设置 ui.language 时强制英文（不看 LANG）；默认简体中文。
+printf '{"ui":{"language":"zh-CN"}}\n' > /run/qoder-cn/settings.json
+chmod 600 /run/qoder-cn/settings.json 2>/dev/null || true
 install -m 755 "$P"/qorch-wizard /usr/local/bin/qorch-wizard
 install -m 755 "$P"/status.sh /usr/local/bin/qorch-status
 install -m 755 "$P"/login.sh /usr/local/bin/qorch-login
@@ -91,13 +79,13 @@ ln -sfn /etc/systemd/system/qorch-ui-live.service \
 # PIL 二维码卡片(qrcard/qrfilter/qrlogin) 已删除 —— 中文由 lvgl 那一层负责，
 # 控制台只管英文。少装一份，就少一处"改了没生效"。
 
-# 3. node / dialog 不在这里装：这个阶段 DNS 还没起来（实测 Could not resolve host），
+# 3. qrencode / freetype2 不在这里装：这个阶段 DNS 还没起来（实测 Could not resolve host），
 #    装包交给 qorch-console.service 的 ExecStartPre=prepare-live.sh，它在网络就绪后再动手。
 
 echo "--- version self-check ---"
-command -v qianwen >/dev/null && echo "qianwen shell: /usr/local/bin/qianwen"
-[ -x /run/qorch/engines/qianwen/node_modules/.bin/qianwen ] \
-  && echo "qianwen CLI: installed" || echo "qianwen CLI: not installed yet (pulled at sign-in)"
+command -v qoderclicn >/dev/null && echo "qoderclicn shell: /usr/local/bin/qoderclicn"
+[ -x /run/qorch/engines/qoder/qoderclicn ] \
+  && echo "qoderclicn: installed" || echo "qoderclicn: not installed yet (pulled at sign-in)"
 
 # 4. 第二个 VT：tty2 root shell。
 #    官方 live 只在 tty1 autologin，没有 tty2。向导在 tty1 全屏，出问题时需要一个
@@ -122,12 +110,19 @@ fi
 #    向导进程还活着时服务不会 stop，ExecStopPost 不会跑 —— 不这么做就得等它退出
 #    才能取证，卡住的时候等于没有日志。
 systemd-run --unit=qorch-logsync --collect --property=Type=simple \
-  /bin/sh -c 'while :; do cp -f /run/qorch/*.log /run/ventoy/QORCH/ 2>/dev/null; sleep 5; done' \
+  /bin/sh -c 'while :; do cp -f /run/qorch/*.log /run/ventoy/QORCH/ 2>/dev/null; sync /run/ventoy/QORCH 2>/dev/null; sleep 5; done' \
   >/dev/null 2>&1 || echo "!! log sync failed to start"
 
 # 6. 起向导：交给 systemd 托管。
 #    踩过的坑：用 `openvt ... &` 在 systemd.run 的 oneshot 里起后台进程，unit 一退出
 #    cgroup 被回收，向导跟着被杀（ps 里什么都看不到）。所以装成 service 再 start。
+# LVGL 的中文字体从盘上带，不往 live 装字体包：字符环境保持纯英文，中文只出现在 LVGL 层。
+# 字体不是仓库内容（19MB，不进 git），造盘脚本从 qorch-work/fonts 注入。
+if [ -f "$P"/fonts/wqy-microhei.ttc ]; then
+  install -D -m 644 "$P"/fonts/wqy-microhei.ttc /usr/local/share/fonts/qorch/wqy-microhei.ttc
+else
+  echo "!! font missing on payload: $P/fonts/wqy-microhei.ttc (LVGL 中文会空白)"
+fi
 install -m 755 "$P"/prepare-live.sh /usr/local/lib/qorch/prepare-live.sh
 install -m 644 "$P"/qorch-console.service /etc/systemd/system/qorch-console.service
 systemctl daemon-reload
@@ -135,6 +130,9 @@ systemctl daemon-reload
 # 官方 live 默认在 tty1 autologin 一个 root shell，会跟 dialog 抢键盘
 systemctl stop getty@tty1.service 2>/dev/null || true
 systemctl mask getty@tty1.service 2>/dev/null || true
+
+# 不解绑 fbcon（vtcon1）：解绑会让所有 VT 一起死，tty2 救援通道和黑屏恢复全没，
+# 这是 docs/live-pitfalls.md 明令禁止的坑。lvgl 靠 chvt 到空 VT + 独占 /dev/fb0 工作。
 
 # --no-block：ExecStartPre 要等网络+装包（可能一两分钟），别把 boot.sh 堵在这里
 systemctl start --no-block qorch-console.service

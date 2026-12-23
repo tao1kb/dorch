@@ -5,8 +5,8 @@
 #   ./tests/zh-verify.sh                 # 在当前系统（目标系统内）检查
 #   ./tests/zh-verify.sh /mnt/target     # 对挂载的目标根检查
 #
-# 依据：UI 在 main.c 硬编码 FONT_CN（Quanya 版改用 Noto Sans CJK SC）；lvgl 用 freetype 渲染中文，
-# 控制台保持英文（C.UTF-8），中文不依赖系统 locale。
+# 依据：UI 在 main.c 硬编码 FONT_CN（Quanya 版改用 Noto Sans CJK SC）；lvgl 用 freetype 渲染中文。
+# 目标系统 locale 固定 zh_CN.UTF-8（桌面中文与输入法依赖它）；live 根和日志仍保持英文。
 set -u
 ROOT="${1:-/}"
 FONT="$ROOT/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"
@@ -31,11 +31,11 @@ else
   bad "libfreetype.so.6 缺失（UI 起不来）"
 fi
 
-# 双语契约：系统 locale 不得设为中文；中文由 lvgl 自带字体负责。
-if [ -f "$LOCALE" ] && grep -qiE '^LANG=zh_' "$LOCALE"; then
-  bad "系统 LANG=zh_*（TTY 会满屏 ?）；应为英文"
+# 目标系统语言固定简体中文：stage_bundle 写 /etc/locale.conf=LANG=zh_CN.UTF-8。
+if [ -f "$LOCALE" ] && grep -qE '^LANG=zh_CN\.UTF-8$' "$LOCALE"; then
+  ok "系统 locale 为 zh_CN.UTF-8"
 else
-  ok "系统 locale 非中文（TTY 英文契约）"
+  bad "系统 locale 应为 LANG=zh_CN.UTF-8: $LOCALE"
 fi
 
 # UI 单元：目标系统开机要在 tty9 常驻。

@@ -368,6 +368,8 @@ doubaoarch，现为 dorch），症状完全对称，极难发现。
 
 ## 23. 系统 locale 是中文，TTY 满屏 `?`（双语契约，2026-12-20 落地）
 
+> **2026-12-23 更新**：目标系统策略已改为固定简体中文：`provider/plan.sh` 提示词与机械字段补全都强制 `locale_config.sys_lang=zh_CN` / `sys_enc=UTF-8`，`stage_bundle` 写 `/etc/locale.conf` 为 `LANG=zh_CN.UTF-8` 并生成 `zh_CN.UTF-8`；桌面中文与输入法是主路径，纯文本 TTY 缺 CJK 字形的代价已接受。live 环境和日志文案仍保持 `LANG=C.UTF-8` / `LC_MESSAGES=C.UTF-8`。下面保留原始记录作为历史证据。
+
 **现象**：目标系统 tty2 上 `ls: 无法访问 …`、`systemctl status` 的中文、门禁的
 `[FAIL] 哈希不符…` 全部显示成 `?` 和方块；而 tty9 的 lvgl 页中文完好。
 

@@ -220,7 +220,7 @@ def seal_tests():
         # 封口后再改包列表必须拒装 —— 这是 seal 顺序 bug 的回归保护。
         injected = copy.deepcopy(CFG)
         pk = list(injected.get("packages") or [])
-        for need in ("nodejs", "freetype2", "wqy-microhei"):
+        for need in ("qrencode", "freetype2", "wqy-microhei"):
             if need not in pk:
                 pk.append(need)
         injected["packages"] = pk

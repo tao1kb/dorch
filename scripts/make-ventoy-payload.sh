@@ -9,11 +9,13 @@
 #   QORCH/qorch-wizard   控制台向导
 #   QORCH/ui.sh           终端 UI 组件（被向导 source）
 #   QORCH/status.sh       底栏遥测
-#   QORCH/login.sh        登录（二维码由 CLI 自己出）
-#   QORCH/prepare-live.sh 等网络、装 nodejs
+#   QORCH/login.sh        登录（qoderclicn device URL 由 qrencode 画成 PNG）
+#   QORCH/prepare-live.sh 等网络、装 qrencode/freetype2
 #   QORCH/qorch-console.service  tty1 上托管向导
 #   QORCH/provider/       probe / plan / validate（模型直出 archinstall 配置）
-#   （不装任何 CLI 运行时：引擎由 /usr/local/bin/qorch-engines 在登录阶段现场拉）
+#   QORCH/qoderclicn-shim 目标机的 qoderclicn 包装/按需下载
+#   QORCH/qodercn-web     目标机 Qoder 网页/手机远程控制入口
+#   （不装任何内置 CLI 运行时：qoderclicn 由 /usr/local/bin/qorch-engines 在登录阶段现场拉）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,6 +35,8 @@ rm -rf "$DST"/provider "$DST"/schema "$DST"/app "$DST"/tty "$DST"/qorch-wizard
 # 不 rm 的话它们会跟着 payload 一起上传，下次又有人去改它们。
 rm -f "$DST"/ask.sh "$DST"/console.sh "$DST"/graphic.sh "$DST"/qrcard.py \
       "$DST"/qrfilter.py "$DST"/qrlogin.sh \
+      "$DST"/qrgen.js "$DST"/qianwen-shim \
+      "$DST"/debug.sh "$DST"/agent.sh \
       "$DST"/debug.out "$DST"/boot.log "$DST"/agent.log "$DST"/out.txt
 mkdir -p "$DST"/provider
 install -m 755 "$ROOT"/provider/probe.sh "$ROOT"/provider/plan.sh \
@@ -48,12 +52,14 @@ install -m 755 "$ROOT"/payload/ventoy/login.sh "$DST"/login.sh
 install -m 644 "$ROOT"/payload/ventoy/ui-filter.sh "$DST"/ui-filter.sh
 install -m 644 "$ROOT"/payload/ventoy/mirror.conf "$DST"/mirror.conf
 install -m 644 "$ROOT"/payload/ventoy/qorch-console.service "$DST"/qorch-console.service
+# 单引擎：拉取器 + 目标机 shim（二维码由 qrencode 直接出 PNG）。少一件 boot.sh 就会半途报错。
+install -m 755 "$ROOT"/payload/ventoy/pull-engines.sh "$DST"/pull-engines.sh
+install -m 755 "$ROOT"/payload/ventoy/qoderclicn-shim "$DST"/qoderclicn-shim
+install -m 755 "$ROOT"/payload/target/qodercn-web "$DST"/qodercn-web
 install -m 755 "$ROOT"/payload/ventoy/qorch-ui "$DST"/qorch-ui
 # UI 看门狗与自检入口：此前只存在于生成目录，重生成会丢，补进源与生成脚本。
 install -m 755 "$ROOT"/payload/ventoy/qorch-ui-watch "$DST"/qorch-ui-watch
 install -m 644 "$ROOT"/payload/ventoy/qorch-ui-live.service "$DST"/qorch-ui-live.service
-install -m 755 "$ROOT"/payload/ventoy/debug.sh "$DST"/debug.sh
-install -m 755 "$ROOT"/payload/ventoy/agent.sh "$DST"/agent.sh
 # 目标系统首启要用的东西：界面 + 会出码的单元。以前这些是手工往目标盘塞的，
 # 换一块新盘就漏一半，表现成开机到 lvgl 永远等二维码。
 install -m 755 "$ROOT"/payload/target/firstboot-login "$DST"/firstboot-login
@@ -80,10 +86,12 @@ if [ -n "$IMG" ]; then
   # login.sh / prepare-live.sh / service 全漏了 —— 用 --img 做出来的盘必然起不来。
   mcopy -o -i "$IMG" "$DST"/boot.sh "$DST"/qorch-wizard \
         "$DST"/prepare-live.sh "$DST"/ui.sh "$DST"/status.sh "$DST"/login.sh \
+        "$DST"/ui-filter.sh "$DST"/mirror.conf "$DST"/pull-engines.sh \
+        "$DST"/qoderclicn-shim "$DST"/qodercn-web \
         "$DST"/qorch-console.service "$DST"/qorch-ui \
         "$DST"/firstboot-login "$DST"/qorch-firstboot.service \
         "$DST"/qorch-ui.service "$DST"/qorch-ui-watch \
-        "$DST"/qorch-ui-live.service "$DST"/debug.sh "$DST"/agent.sh ::/QORCH/
+        "$DST"/qorch-ui-live.service ::/QORCH/
   mcopy -o -i "$IMG" "$DST"/provider/*.sh "$DST"/provider/*.py ::/QORCH/provider/
   echo "== 盘内现在 =="
   mdir -i "$IMG" ::/QORCH

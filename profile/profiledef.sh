@@ -23,7 +23,6 @@ file_permissions=(
   ["/root"]="0:0:750"
   ["/root/customize_airootfs.sh"]="0:0:755"
   ["/usr/local/bin/qorch-engines"]="0:0:755"
-  ["/usr/local/bin/qrgen.js"]="0:0:644"
   ["/usr/local/bin/qorch-wizard"]="0:0:755"
   ["/usr/local/lib/qorch/probe.sh"]="0:0:755"
   ["/usr/local/lib/qorch/plan.sh"]="0:0:755"

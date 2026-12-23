@@ -11,6 +11,8 @@
 #include <sys/stat.h>
 #include <termios.h>
 #include <pthread.h>
+#include <errno.h>
+#include <linux/input.h>
 
 /* 色板：Quanya（全雅）令牌，与 quanya-tokens.css 一一对应。
    中性照抄；红只做印（编号/失败/页码），合计不超过两成面积里的一小块。
@@ -27,7 +29,7 @@
 #define C_RED_D  0x6E1A14   /* red-d  深红：落款/黑底页正文 */
 #define C_RED_T  0xF7EFEC   /* red-t  米红底：高亮条专用 */
 
-#define FONT_CN "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"   /* 思源黑 / Noto Sans CJK SC */
+#define FONT_CN "/usr/local/share/fonts/qorch/wqy-microhei.ttc"  /* 文泉驿微米黑：5MB，live 最小体积中文 */
 #define FONT_NUM "/usr/share/fonts/inter/Inter.ttc"                  /* Inter：数字、眉批、页码 */
 #define QR_PNG  "/tmp/qr.png"
 #define QR_BOX  300   /* 卡片里二维码的方框边长 */
@@ -44,6 +46,7 @@
 #define UI_TEXT     UIDIR "/ui-answer"
 #define UI_STREAM   UIDIR "/ui-stream"
 #define UI_CHECK    UIDIR "/ui-check"
+#define UI_GEN      UIDIR "/ui-gen"     /* ui_pass 每次重新提问都换一个代号，强制重画清空输入框 */
 #define CLI_FILE    "/run/qorch/cli-status.txt"   /* 第一行百分比，第二行当前动作 */
 
 static lv_obj_t * scr;
@@ -121,12 +124,23 @@ static void rule(lv_obj_t * parent, int x, int y, int w)
 
 static void header(const char * step)
 {
-    label_ls(scr, "QORCH", f_wm, C_INK, M, 58, 4);
+    /* Quanya：3mm 红方块做印，字标左对齐，红只占 <=2% 版面 */
+    lv_obj_t * seal = lv_obj_create(scr);
+    flat(seal, lv_color_hex(C_RED));
+    lv_obj_set_size(seal, 12, 12);
+    lv_obj_set_pos(seal, M, 62);
+    label_ls(scr, "QORCH", f_wm, C_INK, M + 24, 58, 4);
     if (step && step[0]) {
-        lv_obj_t * st = label_ls(scr, step, f_num, C_MUTE, 0, 62, 1);
+        /* 页码属「印」：印红，不是弱化灰 */
+        lv_obj_t * st = label_ls(scr, step, f_num, C_RED, 0, 62, 1);
         lv_obj_align(st, LV_ALIGN_TOP_RIGHT, -M, 62);
     }
     rule(scr, M, 100, SW - 2 * M);
+    /* 0.6pt 红头线：压在灰细线左端，Width 48px，Quanya 的三条硬规则之一 */
+    lv_obj_t * rl = lv_obj_create(scr);
+    flat(rl, lv_color_hex(C_RED));
+    lv_obj_set_size(rl, 48, 2);
+    lv_obj_set_pos(rl, M, 99);
 }
 
 /* ---------------------------------------------------------------- 状态栏 */
@@ -234,11 +248,15 @@ static void footer(void)
 }
 
 /* ---------------------------------------------------------------- 登录页 */
+static void load_page_text(void);
+static char pg_title[160], pg_sub[320], pg_step[40];
+
 static void page_login(void)
 {
     sel_hint = NULL;   /* 上一页的底部提示已经随 clean 消失 */
     lv_obj_clean(scr);
-    header("02 / 02");
+    load_page_text();
+    header(pg_step[0] ? pg_step : "");
 
     int y = 150;
     /* 卡片几何先算：左侧长句要用卡片左边界来定换行宽度。 */
@@ -256,28 +274,30 @@ static void page_login(void)
         "不想扫也没关系",
     };
     static const char * cn2[3] = {
-        "二维码由本机 CLI 生成，不打开网页登录页。",
+        "二维码由本机 CLI 生成；用手机相机或浏览器扫这一屏都行。",
         "把这台机器登录进你的账号，手机上会先让你确认。",
-        "3 分钟过期，按 Esc 跳过，安装照常继续。",
+        "二维码 5 分钟过期，过期会自动换新码，共试三轮。",
     };
     static const char * en[3] = {
-        "Drawn by the CLI on this machine; no web login page opens.",
+        "Drawn by the CLI here; scan with your phone camera or browser.",
         "Signs THIS machine into your account. Phone confirms first.",
-        "Expires in 3 minutes. Esc to skip.",
+        "Code expires after 5 minutes; replaced automatically, up to 3 rounds.",
     };
     int by = y + 120;
+    int cw = cx - (M + 34) - 16;
+    if (cw < 120) cw = SW - 2 * M;
     for (int i = 0; i < 3; i++) {
         char num[4];
         snprintf(num, sizeof num, "0%d", i + 1);
         label(scr, num, f_small, C_RED, M, by + 2);
         label(scr, cn[i], f_body, C_INK, M + 34, by);
-        label(scr, cn2[i], f_small, C_INK2, M + 34, by + 26);
-        label(scr, en[i], f_small, C_MUTE, M + 34, by + 46);
+        label_w(scr, cn2[i], f_small, C_INK2, M + 34, by + 26, cw);
+        label_w(scr, en[i], f_small, C_MUTE, M + 34, by + 46, cw);
         by += 96;
     }
     label_w(scr,
         "扫码前不会写入本机凭据；登录与模型请求由您自备的 CLI 直接与对应服务商"
-        "通信，请遵守其条款。登录后可 qianwen auth logout 退出。",
+        "通信，请遵守其条款。登录凭据只保存在本机，可随时删除配置目录退出。",
         f_small, C_MUTE, M, by + 6, cx - M - 20);
 
     /* 右侧：白卡 + 二维码 */
@@ -351,7 +371,6 @@ static void on_key(lv_event_t * e)
 /* ---------------------------------------------------------------- 通用交互页 */
 /* 向导不再在 tty1 上问数字：它把这些文件写好，UI 画成一张卡，答案回传文件。
    title / sub / step 是文案，opts 每行一项，pct+line 是进度。 */
-static char pg_title[160], pg_sub[320], pg_step[40];
 /* 日志行里全是 ANSI 转义（pacman 的进度条），直接塞进 label 就是一片乱码方块。
    只留可见字符，制表/回车一律当空格。 */
 static void strip_ansi(const char * in, char * out, int n)
@@ -391,18 +410,23 @@ static void load_page_text(void)
 
 static void write_text(const char * path, const char * txt)
 {
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd >= 0) { ssize_t n = write(fd, txt, strlen(txt)); (void)n; close(fd); }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        fchmod(fd, 0600);
+        ssize_t n = write(fd, txt, strlen(txt));
+        (void)n;
+        close(fd);
+    }
 }
 
-/* 焦点行：一道 2px 墨黑左条，不加彩色 */
+/* 焦点行：Quanya 的 0.6pt 红头线当左条，印红，不铺彩色块 */
 static void on_row_focus(lv_event_t * e)
 {
     lv_obj_t * o = (lv_obj_t *)lv_event_get_target(e);
     int on = (lv_event_get_code(e) == LV_EVENT_FOCUSED);
     lv_obj_set_style_border_side(o, on ? LV_BORDER_SIDE_LEFT : LV_BORDER_SIDE_NONE, 0);
-    lv_obj_set_style_border_width(o, on ? 2 : 0, 0);
-    lv_obj_set_style_border_color(o, lv_color_hex(C_INK), 0);
+    lv_obj_set_style_border_width(o, on ? 3 : 0, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(C_RED), 0);
     /* 焦点落在哪一行，底部就报出来：点了没点上，一眼就知道 */
     if (on && sel_hint && lv_obj_is_valid(sel_hint)) {
         lv_obj_t * lab = lv_obj_get_child(o, 0);
@@ -452,8 +476,13 @@ static void page_list(void)
     lv_obj_clean(scr);
     header(pg_step);
 
-    if (pg_title[0]) label(scr, pg_title, f_h1, C_INK, M, 176);
-    if (pg_sub[0])   label(scr, pg_sub, f_body, C_INK2, M, 240);
+    /* 底部安全区：footer 分隔线在 SH-74，提示行贴其上方，选项区永远不许越过提示行。
+       字号放大后必须按实际高度重排，不能沿用小字号时代的固定 y 累加。 */
+    const int hint_y = SH - 74 - 34;
+    if (pg_title[0]) label_w(scr, pg_title, f_h1, C_INK, M, 158, SW - 2 * M);
+    /* 副标题必须给宽度并允许换行：按内容宽度铺会直接铺出屏幕右边，字被裁掉。 */
+    lv_obj_t * sub = NULL;
+    if (pg_sub[0]) sub = label_w(scr, pg_sub, f_body, C_INK2, M, 232, SW - 2 * M);
 
     char opts[MAX_OPT][160];
     int n = 0;
@@ -469,11 +498,13 @@ static void page_list(void)
 
     /* 可选的"事前确认"清单：准备页把用户该知道的事写在选项上面，
        不塞进可选项里——选项是给用户按的，清单是给用户读的。 */
-    char chk[4][120]; int nc = 0;
+    /* 复核页最多 6 行：磁盘/分区/桌面/系统/软件包（2 行），每行由向导控制
+       在单行宽度内；行数多时收紧行距，给下面两个按钮留出可读高度。 */
+    char chk[6][256]; int nc = 0;
     {
         FILE * cf = fopen(UI_CHECK, "r");
         if (cf) {
-            while (nc < 4 && fgets(chk[nc], sizeof chk[nc], cf)) {
+            while (nc < 6 && fgets(chk[nc], sizeof chk[nc], cf)) {
                 char * q = strpbrk(chk[nc], "\r\n");
                 if (q) *q = 0;
                 if (chk[nc][0]) nc++;
@@ -482,17 +513,30 @@ static void page_list(void)
         }
     }
     page_born = lv_tick_get();
-    int y = 300;
+    /* 选项区起点跟副标题的真实高度走：副标题换行后不能压到清单和选项 */
+    /* 副标题会换行，固定预留两行高度，不赌运行时测量；字号放大后按行高实算 */
+    int lh = f_body->line_height > 0 ? f_body->line_height : 30;
+    int y = 232 + (sub ? 2 * lh + 16 : 56);
+    int chk_gap = (nc > 4) ? 4 : 8;
+    int chk_after = (nc > 4) ? 14 : 22;
     for (int i = 0; i < nc; i++) {
-        label(scr, chk[i], f_body, C_INK2, M, y);
-        y += 30;
+        label_w(scr, chk[i], f_body, C_INK2, M, y, SW - 2 * M);
+        y += lh + chk_gap;
     }
-    if (nc) y += 26;
+    if (nc) y += chk_after;
+    /* 选项行高按剩余空间自适应，最多铺到 hint_y - 18，绝不压底部提示/状态栏 */
+    int avail = (hint_y - 18) - y;
+    int row_step = 66, row_h = 58;
+    if (n > 0 && avail < n * row_step) {
+        row_step = avail / n;
+        row_h = row_step - 6;
+        if (row_h < 40) row_h = 40;
+    }
     lv_obj_t * first = NULL;
     for (int i = 0; i < n; i++) {
         lv_obj_t * row = lv_obj_create(scr);
         flat(row, lv_color_hex(C_PAPER));
-        lv_obj_set_size(row, SW - 2 * M, 56);
+        lv_obj_set_size(row, SW - 2 * M, row_h);
         lv_obj_set_pos(row, M, y);
         lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(row, on_row_focus, LV_EVENT_FOCUSED, NULL);
@@ -501,11 +545,11 @@ static void page_list(void)
         lv_obj_add_event_cb(row, on_row_pick, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_group_add_obj(grp, row);
         if (!first) first = row;
-        label(row, opts[i], f_lab, C_INK, 22, 15);
-        y += 62;
+        label(row, opts[i], f_lab, C_INK, 26, (row_h - 30) / 2);
+        y += row_step;
     }
     if (first) lv_group_focus_obj(first);
-    sel_hint = label(scr, "↑ ↓ 选择　·　Enter 确认　·　或直接点这一行", f_small, C_MUTE, M, y + 16);
+    sel_hint = label(scr, "↑ ↓ 选择　·　Enter 确认　·　或直接点这一行", f_small, C_MUTE, M, hint_y);
     footer();
 }
 
@@ -566,7 +610,7 @@ static void page_stream(void)
 
     for (int i = 0; i < STREAM_N; i++) {
         strm_cache[i][0] = 0;
-        strm[i] = label(scr, "", f_num, C_MUTE, M, y + i * 19);
+        strm[i] = label(scr, "", f_small, C_MUTE, M, y + i * 18);
         lv_obj_set_width(strm[i], SW - 2 * M);
         lv_label_set_long_mode(strm[i], LV_LABEL_LONG_CLIP);
     }
@@ -577,7 +621,7 @@ static int pr_pw;
 
 static void apply_prog(void)
 {
-    char pct[16] = "", line[200] = "";
+    char pct[16] = "", line[256] = "";
     read1(UI_PCT, pct, sizeof pct);
     read1(UI_LINE, line, sizeof line);
     /* pct 以 - 开头 = 无法估进度（比如 archinstall 写盘）：显示 --，不编数字 */
@@ -607,10 +651,10 @@ static void page_prog(void)
     lv_obj_clean(scr);
     header(pg_step);
 
-    label(scr, pg_title[0] ? pg_title : "正在安装", f_h1, C_INK, M, 176);
-    if (pg_sub[0]) label(scr, pg_sub, f_body, C_INK2, M, 240);
+    label_w(scr, pg_title[0] ? pg_title : "正在安装", f_h1, C_INK, M, 176, SW - 2 * M);
+    if (pg_sub[0]) label_w(scr, pg_sub, f_body, C_INK2, M, 240, SW - 2 * M);
 
-    pr_line = label(scr, "", f_body, C_INK2, M, 330);
+    pr_line = label_w(scr, "", f_body, C_INK2, M, 346, SW - 2 * M);
     pr_pct  = label(scr, "0%", f_small, C_MUTE, 0, 332);
     lv_obj_align(pr_pct, LV_ALIGN_TOP_RIGHT, -M, 332);
 
@@ -618,12 +662,12 @@ static void page_prog(void)
     lv_obj_t * track = lv_obj_create(scr);
     flat(track, lv_color_hex(C_RULE));
     lv_obj_set_size(track, pr_pw, 2);
-    lv_obj_set_pos(track, M, 386);
+    lv_obj_set_pos(track, M, 402);
 
     pr_bar = lv_obj_create(scr);
     flat(pr_bar, lv_color_hex(C_INK));
     lv_obj_set_size(pr_bar, 0, 2);
-    lv_obj_set_pos(pr_bar, M, 386);
+    lv_obj_set_pos(pr_bar, M, 402);
 
     page_stream();
     footer();
@@ -636,8 +680,15 @@ static void on_kb_ready(lv_event_t * e)
 {
     lv_obj_t * kb = (lv_obj_t *)lv_event_get_target(e);
     lv_obj_t * ta = lv_keyboard_get_textarea(kb);
-    if (ta) write_text(UI_TEXT, lv_textarea_get_text(ta));
-    (void)e;
+    const char * t = ta ? lv_textarea_get_text(ta) : "";
+    if (t && t[0]) write_text(UI_TEXT, t);
+}
+
+static void on_ta_ready(lv_event_t * e)
+{
+    lv_obj_t * ta = (lv_obj_t *)lv_event_get_target(e);
+    const char * t = lv_textarea_get_text(ta);
+    if (t && t[0]) write_text(UI_TEXT, t);
 }
 
 static lv_obj_t * pw_ta;
@@ -649,20 +700,27 @@ static void page_pass(void)
     lv_obj_clean(scr);
     header(pg_step);
 
-    label(scr, pg_title[0] ? pg_title : "设置 root 密码", f_h1, C_INK, M, 150);
-    if (pg_sub[0]) label(scr, pg_sub, f_body, C_INK2, M, 212);
+    label_w(scr, pg_title[0] ? pg_title : "输入内容", f_h1, C_INK, M, 150, SW - 2 * M);
+    if (pg_sub[0]) label_w(scr, pg_sub, f_body, C_INK2, M, 224, SW - 2 * M);
 
     pw_ta = lv_textarea_create(scr);
     lv_obj_set_size(pw_ta, SW - 2 * M, 56);
     lv_obj_set_pos(pw_ta, M, 262);
     lv_textarea_set_one_line(pw_ta, true);
     lv_textarea_set_password_mode(pw_ta, true);
-    lv_textarea_set_placeholder_text(pw_ta, "输入两次，第二次会清空重来由你决定");
+    lv_textarea_set_placeholder_text(pw_ta, "输入后按 Enter 确认");
     lv_obj_set_style_border_width(pw_ta, 1, 0);
     lv_obj_set_style_border_color(pw_ta, lv_color_hex(C_LINE), 0);
     lv_obj_set_style_radius(pw_ta, 0, 0);
     lv_obj_set_style_bg_color(pw_ta, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_text_font(pw_ta, f_body, 0);
+    lv_obj_add_event_cb(pw_ta, on_ta_ready, LV_EVENT_READY, NULL);
+    /* 物理键盘的字符和回车都发给焦点对象：不把 textarea 放进 group 并聚焦，
+       只有屏幕键盘能输入，密码这种长串没法打。 */
+    if (grp) {
+        lv_group_add_obj(grp, pw_ta);
+        lv_group_focus_obj(pw_ta);
+    }
 
     lv_obj_t * kb = lv_keyboard_create(scr);
     lv_obj_set_size(kb, SW - 2 * M, 300);
@@ -671,7 +729,7 @@ static void page_pass(void)
     lv_keyboard_set_textarea(kb, pw_ta);
     lv_obj_add_event_cb(kb, on_kb_ready, LV_EVENT_READY, NULL);
 
-    label(scr, "输入完点键盘上的对勾。密码只写进目标系统，不留在安装盘。", f_small, C_MUTE, M, 336);
+    label(scr, "输入完按 Enter，或点屏幕键盘上的对勾。", f_small, C_MUTE, M, 336);
     footer();
 }
 
@@ -683,7 +741,7 @@ static int ins_pw;
 /* CLI 现场拉：这一屏只回答两件事 —— 在做什么、做到哪了。 */
 static void apply_cli_status(void)
 {
-    char l1[32] = "", l2[160] = "";
+    char l1[32] = "", l2[200] = "";
     FILE * f = fopen(CLI_FILE, "r");
     if (!f) return;
     if (!fgets(l1, sizeof l1, f)) { fclose(f); return; }
@@ -706,14 +764,16 @@ static void page_install(void)
 {
     sel_hint = NULL;   /* 上一页的底部提示已经随 clean 消失 */
     lv_obj_clean(scr);
-    header("01 / 02");
+    load_page_text();
+    header(pg_step[0] ? pg_step : "");
 
-    label(scr, "准备您的 CLI", f_h1, C_INK, M, 176);
-    label(scr, "本机现场下载安装，不预置在安装盘里。", f_body, C_INK2, M, 240);
+    label(scr, pg_title[0] ? pg_title : "准备您的 CLI", f_h1, C_INK, M, 170);
+    label_w(scr, pg_sub[0] ? pg_sub : "本机现场下载安装，不预置在安装盘里。",
+            f_body, C_INK2, M, 236, SW - 2 * M);
 
-    ins_step = label(scr, "开始…", f_body, C_INK2, M, 330);
-    ins_pct  = label(scr, "0%", f_small, C_MUTE, 0, 332);
-    lv_obj_align(ins_pct, LV_ALIGN_TOP_RIGHT, -M, 332);
+    ins_step = label_w(scr, "开始…", f_body, C_INK2, M, 316, SW - 2 * M - 90);
+    ins_pct  = label(scr, "0%", f_small, C_MUTE, 0, 318);
+    lv_obj_align(ins_pct, LV_ALIGN_TOP_RIGHT, -M, 318);
 
     /* 一条极细分割线当进度轨，填充部分用墨黑，不用彩色 */
     ins_pw = SW - 2 * M;
@@ -727,11 +787,117 @@ static void page_install(void)
     lv_obj_set_size(ins_bar, 0, 2);
     lv_obj_set_pos(ins_bar, M, 386);
 
-    label(scr, "装好之后才出二维码；拉不下来会跳过这一步，安装照常继续。", f_small, C_MUTE, M, 410);
+    label_w(scr, "大小、速度、剩余时间实时更新；下载失败会停下并说明原因，不会跳过去。",
+            f_small, C_MUTE, M, 410, SW - 2 * M);
 
     page_stream();
     footer();
     apply_cli_status();
+    apply_stream();
+}
+
+/* ---------------------------------------------------------------- 物理键盘字符 */
+/* lv_evdev 只把方向/回车/退格/ESC 映射成 LV_KEY_*，字母数字一个都不发。
+   用户名和密码必须能从实体键盘打进去，所以另起一个 keypad indev：
+   自己读 /dev/input/eventN 的 EV_KEY，按 US 布局转 ASCII 塞进焦点 textarea。
+   特殊键仍交给 lv_evdev 那一路，这里只发可打印字符，不会重复。 */
+static int ascii_fd[8];
+static int ascii_nfd;
+static uint32_t ascii_q[64];
+static int ascii_qh, ascii_qt;
+static int ascii_shift_l, ascii_shift_r, ascii_caps;
+static int ascii_up;
+static uint32_t ascii_last;
+
+static void ascii_enq(uint32_t c)
+{
+    int nx = (ascii_qt + 1) % 64;
+    if (nx == ascii_qh) return;
+    ascii_q[ascii_qt] = c;
+    ascii_qt = nx;
+}
+
+static uint32_t ascii_of(int code, int sh, int caps)
+{
+    static const char * d0 = "1234567890", * d1 = "!@#$%^&*()";
+    static const char * q0 = "qwertyuiop", * q1 = "QWERTYUIOP";
+    static const char * a0 = "asdfghjkl",  * a1 = "ASDFGHJKL";
+    static const char * z0 = "zxcvbnm",    * z1 = "ZXCVBNM";
+    if (code >= KEY_Q && code <= KEY_P) return (uint32_t)(sh ? q1 : q0)[code - KEY_Q];
+    if (code >= KEY_A && code <= KEY_L) return (uint32_t)(sh ? a1 : a0)[code - KEY_A];
+    if (code >= KEY_Z && code <= KEY_M) return (uint32_t)(sh ? z1 : z0)[code - KEY_Z];
+    if (code >= KEY_1 && code <= KEY_0) return (uint32_t)(sh ? d1 : d0)[code - KEY_1];
+    switch (code) {
+    case KEY_MINUS:      return sh ? '_' : '-';
+    case KEY_EQUAL:      return sh ? '+' : '=';
+    case KEY_LEFTBRACE:  return sh ? '{' : '[';
+    case KEY_RIGHTBRACE: return sh ? '}' : ']';
+    case KEY_SEMICOLON:  return sh ? ':' : ';';
+    case KEY_APOSTROPHE: return sh ? '"' : '\'';
+    case KEY_GRAVE:      return sh ? '~' : '`';
+    case KEY_BACKSLASH:  return sh ? '|' : '\\';
+    case KEY_COMMA:      return sh ? '<' : ',';
+    case KEY_DOT:        return sh ? '>' : '.';
+    case KEY_SLASH:      return sh ? '?' : '/';
+    case KEY_SPACE:      return ' ';
+    case KEY_KPASTERISK: return '*';
+    default: break;
+    }
+    if (code >= KEY_KP1 && code <= KEY_KP0) return (uint32_t)"1234567890"[code - KEY_KP1];
+    if (code == KEY_KPMINUS) return '-';
+    if (code == KEY_KPPLUS) return '+';
+    if (code == KEY_KPDOT) return '.';
+    (void)caps;
+    return 0;
+}
+
+static void ascii_drain(void)
+{
+    for (int i = 0; i < ascii_nfd; i++) {
+        for (;;) {
+            struct input_event ev;
+            ssize_t n = read(ascii_fd[i], &ev, sizeof ev);
+            if (n < 0 && errno == EINTR) continue;
+            if (n != (ssize_t)sizeof ev) break;
+            if (ev.type != EV_KEY) continue;
+            if (ev.code == KEY_LEFTSHIFT) { ascii_shift_l = ev.value != 0; continue; }
+            if (ev.code == KEY_RIGHTSHIFT) { ascii_shift_r = ev.value != 0; continue; }
+            if (ev.code == KEY_CAPSLOCK) { if (ev.value == 1) ascii_caps = !ascii_caps; continue; }
+            if (ev.value != 1) continue;   /* 抬起和自动重复不产生字符 */
+            int sh = (ascii_shift_l || ascii_shift_r);
+            int code = ev.code;
+            int letter = (code >= KEY_Q && code <= KEY_P) || (code >= KEY_A && code <= KEY_L)
+                         || (code >= KEY_Z && code <= KEY_M);
+            uint32_t c = ascii_of(code, letter ? (sh ^ ascii_caps) : sh, letter ? (sh ^ ascii_caps) : sh);
+            if (c) ascii_enq(c);
+        }
+    }
+}
+
+static void ascii_read_cb(lv_indev_t * indev, lv_indev_data_t * data)
+{
+    (void)indev;
+    ascii_drain();
+    if (ascii_up) {
+        data->state = LV_INDEV_STATE_RELEASED;
+        data->key = ascii_last;
+        ascii_up = 0;
+        data->continue_reading = (ascii_qh != ascii_qt);
+        return;
+    }
+    if (ascii_qh != ascii_qt) {
+        uint32_t c = ascii_q[ascii_qh];
+        ascii_qh = (ascii_qh + 1) % 64;
+        ascii_last = c;
+        ascii_up = 1;
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->key = c;
+        data->continue_reading = 1;   /* 立刻再读一次，把抬起发出去 */
+        return;
+    }
+    data->state = LV_INDEV_STATE_RELEASED;
+    data->key = ascii_last;
+    data->continue_reading = 0;
 }
 
 /* ---------------------------------------------------------------- 路由 */
@@ -781,6 +947,8 @@ static void route(const char * want)
        焦点落不上去，第一次 Enter 只是"选焦点"，用户得按两次才确认。 */
     page_born_ms = lv_tick_get();
     g_key = 0;
+    ascii_qh = ascii_qt = 0;
+    ascii_up = 0;
     if (grp) lv_group_remove_all_objs(grp);
     if (strcmp(want, "list") == 0 || strcmp(want, "choice") == 0) { page_list(); }
     else if (strcmp(want, "prog") == 0) { page_prog(); }
@@ -901,10 +1069,24 @@ static void tick(lv_timer_t * t)
         sub_mt = now_mt; set_pending(buf); return;
     }
     sub_mt = now_mt;
+    /* ui_pass 连续问两次（密码/再输一次、Key 输错重来）时 page 文件内容没变。
+       向导每次写一个新的 ui-gen，这里看到代号变了就重画 pass 页，清空输入框。 */
+    {
+        static char seen_gen[32];
+        char gen[32] = "";
+        read1(UI_GEN, gen, sizeof gen);
+        if (strcmp(gen, seen_gen) != 0) {
+            strncpy(seen_gen, gen, sizeof seen_gen - 1);
+            if (strcmp(cur_page, "pass") == 0 && strcmp(buf, "pass") == 0) {
+                cur_page[0] = 0;
+                set_pending("pass");
+                return;
+            }
+        }
+    }
     if (buf[0] && strcmp(buf, cur_page) != 0) { set_pending(buf); return; }
 
-    /* 准备页：进度文件一变就刷新，用户看得见在动 */
-    if (strcmp(cur_page, "install") == 0) { apply_cli_status(); return; }
+    /* 准备页 / 进度页：状态与瀑布流都要跟着文件变，用户看得见在动 */
     if (strcmp(cur_page, "prog") == 0 || strcmp(cur_page, "install") == 0) {
         static uint32_t last_st;
         uint32_t now2 = lv_tick_get();
@@ -941,12 +1123,12 @@ int main(void)
     SH = lv_display_get_vertical_resolution(NULL);
     M = (SW >= 1100) ? 96 : 56;
 
-    f_h1    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 40, LV_FREETYPE_FONT_STYLE_NORMAL);
-    f_h2    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 27, LV_FREETYPE_FONT_STYLE_NORMAL);
-    f_body  = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 16, LV_FREETYPE_FONT_STYLE_NORMAL);
-    f_small = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 12, LV_FREETYPE_FONT_STYLE_NORMAL);
-    f_lab   = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 19, LV_FREETYPE_FONT_STYLE_NORMAL);
-    f_wm    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 15, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_h1    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 50, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_h2    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 32, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_body  = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 20, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_small = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 14, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_lab   = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 23, LV_FREETYPE_FONT_STYLE_NORMAL);
+    f_wm    = lv_freetype_font_create(FONT_CN, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 17, LV_FREETYPE_FONT_STYLE_NORMAL);
     const char * num_font = (access(FONT_NUM, R_OK) == 0) ? FONT_NUM : FONT_CN;
     f_num   = lv_freetype_font_create(num_font, LV_FREETYPE_FONT_RENDER_MODE_BITMAP, 11, LV_FREETYPE_FONT_STYLE_NORMAL);
 
@@ -974,6 +1156,15 @@ int main(void)
             snprintf(path, sizeof path, "/dev/input/event%d", kev[i]);
             lv_indev_t * kb = lv_evdev_create(LV_INDEV_TYPE_KEYPAD, path);
             if (kb) { lv_indev_set_group(kb, grp); tty_fallback = 0; }
+            int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd >= 0 && ascii_nfd < 8) ascii_fd[ascii_nfd++] = fd;
+            else if (fd >= 0) close(fd);
+        }
+        if (ascii_nfd > 0) {
+            lv_indev_t * ak = lv_indev_create();
+            lv_indev_set_type(ak, LV_INDEV_TYPE_KEYPAD);
+            lv_indev_set_read_cb(ak, ascii_read_cb);
+            lv_indev_set_group(ak, grp);
         }
         /* 鼠标：用户第一反应是拿鼠标点，必须接上，否则看着像死屏 */
         {

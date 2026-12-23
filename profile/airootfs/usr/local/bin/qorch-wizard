@@ -6,7 +6,7 @@
 # archinstall is the engine behind it -- its output goes to the log, never to
 # the screen, so the user only ever sees this conversation.
 set -uo pipefail
-# systemd service 不给 HOME；qianwen CLI 靠它找配置目录，缺了行为不可预期
+# systemd service 不给 HOME；qoderclicn 靠它找临时目录，缺了行为不可预期
 : "${HOME:=/root}"; export HOME
 # 双语契约：TTY/日志一律英文。C.UTF-8 保留 UTF-8 语义（中文路径不炸），
 # 但 gettext/systemd 消息走英文。第三方 CLI 无视 locale，它的中文只进日志。
@@ -18,19 +18,19 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 # /run/qorch 是 live 里的运行目录；单测要把整段逻辑搬到临时目录里跑，
 # 才留这个覆盖口（tests/test_prefer_disk_boot.sh）。
 RUN=${QORCH_RUN_DIR:-/run/qorch}
-# CLI 的凭据和运行时都在 live 自己的 HOME 里（pull-engines.sh 装进 /run/qorch/engines），
-# 向导默认 HOME=/root 就会查不到登录态，明明扫过码还当没登录，反复拉二维码——
-# 用户看到的正是"扫完了页面卡住"。所有 CLI 调用统一走这个包装。
-QENG=${QENG:-/run/qorch/engines/qianwen}
+# qoderclicn 的配置目录（含 .auth 凭据）只在 /run/qoder-cn；login.sh 和向导
+# 必须用同一组环境变量 + --config-dir，否则一边登上一遍判成没登录。
+QENG=${QENG:-/run/qorch/engines/qoder}
+QODER_HOME=${QODER_HOME:-/root}
+QODER_CFG=${QODER_CFG:-/run/qoder-cn}
+QODER_RUNTIME=${QODER_RUNTIME:-/run/qoder-runtime}
 cli() {
-  HOME=$QENG XDG_CONFIG_HOME=$QENG/.config XDG_CACHE_HOME=$QENG/.cache \
-  "$QENG/node_modules/.bin/qianwen" "$@"
+  env HOME="$QODER_HOME" NO_BROWSER=true XDG_RUNTIME_DIR="$QODER_RUNTIME" \
+    "$QENG/qoderclicn" --config-dir "$QODER_CFG" "$@"
 }
-# 注意：timeout 只能执行外部命令，`timeout 10 cli ...` 会直接 rc=127
-# （实测把登录态判成"没登录"，于是明明扫过码还在拉二维码）。超时写在里面。
-cli_auth_status() {
-  HOME=$QENG XDG_CONFIG_HOME=$QENG/.config XDG_CACHE_HOME=$QENG/.cache \
-  timeout 10 "$QENG/node_modules/.bin/qianwen" auth status --format json 2>&1
+# 登录判据与 login.sh / qArch 一致：.auth/user 非空。
+qoder_logged_in() {
+  [ -s "$QODER_CFG/.auth/user" ]
 }
 LOG=$RUN/wizard.log
 # set -u 撞到未定义变量时 bash 直接 status=1 退出，屏幕停在上一步、日志一个字不写——
@@ -94,7 +94,7 @@ blank(){ printf '\n'; }
 
 # ---- bundle 契约：必需产物 vs 可选增强 -------------------------------------
 # stage_bundle 里过去一律 `|| true`：欢迎页、fcitx 小文件这类"可选增强"吞错没问题，
-# 但 probe.sh / qianwen 壳 / systemd unit / locale.conf 这些**必需产物**吞错之后，
+# 但 probe.sh / qoderclicn 壳 / systemd unit / locale.conf 这些**必需产物**吞错之后，
 # 界面照样打 "ready to reboot"，目标机起来是空的——正是 README 列的那类老坑。
 # 现在必需项走 need_*：当场 warn 上屏、追加进 last-error.txt、把 BUNDLE_OK 置 0，
 # 结尾不再自称"装好了"。可选增强保持 `|| true`，不刷屏。
@@ -273,13 +273,14 @@ ui_pct() {  # pct [line] -- 只写文件，不重建页面（重建会闪）
   printf '%s' "${2:-}" > "$RUN/ui-line"
 }
 
-# 瀑布流只放"正在干什么"的事：npm 装包、qianwen auth login、二维码这些是 CLI 自己的
+# 瀑布流只放"正在干什么"的事：CLI 装包、qoderclicn login、二维码这些是 CLI 自己的
 # 家务事，用户看不懂也不需要看（他要看的是系统包在装什么）。这里统一滤掉。
 ui_stream_filter() {
   tr '\r' '\n' \
   | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
-  | grep -viE 'qianwen(@| |$)|npm (i|install|view|warn|notice)|registry\.|added [0-9]+ package|AUTH_REQUIRED|auth_token|verification_url|device_code|qianwen-cli|用户 ID|设备 ID|QR_IMAGE|qr#[0-9]+|qrcode\.png|sig=|Script (started|done)|^\s*$' \
-  | grep -avE '\[[#=<>.-]{4,}\]|Total \( *[0-9]+/[0-9]+\)|^downloading |[0-9.]+ (MiB|KiB|GiB|B) +[0-9.]+ (MiB|KiB|GiB|B)/s'
+  | grep -viE 'https?://|machine_token|client_id=|challenge=|npm (i|install|view|warn|notice)|registry\.|added [0-9]+ package|AUTH_REQUIRED|auth_token|verification_url|device_code|用户 ID|设备 ID|QR_IMAGE|qr#[0-9]+|qrcode\.png|sig=|Script (started|done)|^\s*$' \
+  | grep -avE '\[[#=<>.-]{4,}\]|Total \( *[0-9]+/[0-9]+\)|^downloading |[0-9.]+ (MiB|KiB|GiB|B) +[0-9.]+ (MiB|KiB|GiB|B)/s' \
+  | awk '/^\[[0-9][0-9]:[0-9][0-9]:[0-9][0-9]\] /{print; next} /qoderclicn|qoder\.cn/{next} {print}'
 }
 
 ui_stream() {  # 瀑布流只放"这一屏"在干什么的稳定行
@@ -320,6 +321,10 @@ ui_prog() {  # title sub pct [line]
 ui_pass() {  # title sub -> 打印输入的文本
   ui_set "$1" "$2"
   rm -f "$RUN/ui-answer"
+  # 每次提问换一个代号：界面看到新代号就重建 pass 页，清掉上一次的输入。
+  # 没有它，连续两次 ui_pass（root 密码"再输一次"、两次密码不一致重来）屏幕不重画，
+  # 旧文本留在输入框里，第二次输入变成追加。
+  date +%s%N > "$RUN/ui-gen" 2>/dev/null || printf '%s\n' "$(date +%s)" > "$RUN/ui-gen"
   printf 'pass' > "$RUN/ui-page"
   ui_wait_answer "$RUN/ui-answer" 1800
 }
@@ -330,11 +335,11 @@ ui_pass() {  # title sub -> 打印输入的文本
 # 一台机器一个 CLI 就够，多一个选择只是多一次误按和一块要维护的界面。
 stage_entry() {
   step "Entry"
-  ENTRY=qianwen
+  ENTRY=qoder
   # 这里是全程唯一一次"把屏幕交出去"：从那以后 UI 一直占着 tty9，
   # 后面每个 stage 只是换页，用户的视野里不再出现命令行。
   if ui_start; then
-    info "entry: qianwen (single CLI); lvgl front end up"
+    info "entry: qoder (qoderclicn); lvgl front end up"
   else
     warn "lvgl front end failed to start; console stays visible"
   fi
@@ -386,7 +391,7 @@ stage_readiness() {
   local netline="网络　已连通"
   [ "${speed:-0}" -ge 1 ] && netline="网络　已连通，约 ${speed} Mbps"
   ui_check \
-    "手机　装好对应 CLI 的 App：这条通道必须扫码登录，不登录就不出方案" \
+    "登录　扫码登录 Qoder CN 账号（qoderclicn）；起草方案直接用这份登录" \
     "${netline}：CLI 和系统包都现场下载" \
     "机器　${cores} 核 · 内存 ${memg} GB · 磁盘 ${ndisk} 块" \
     "注意　继续会清空你选中的整块磁盘，先备份"
@@ -556,59 +561,80 @@ prefer_disk_boot() {
   fi
 }
 
-# ---------------------------------------------------------------- 2. login
-# qianwen auth status --format json 的退出码不再代表是否登录（文档明确：读 authenticated 字段），
-# 而且它可能输出中文，控制台渲染不了。所以判据只有一条：JSON 里 authenticated == true。
-# 另外，设了 API Key 就等于已配置，不再要求扫码。
-logged_in() {
-  if [ -n "${QIANWEN_API_KEY:-${DASHSCOPE_API_KEY:-}}" ]; then
-    printf '[%s] auth -> API key present\n' "$(date +%H:%M:%S)" >> "$LOG"
+# ---------------------------------------------------------------- 2. sign in
+# 只走扫码登录（qoderclicn login device flow）。凭据只落 live 的 tmpfs：
+# /run/qoder-cn/.auth/user，不进日志、不写入安装盘。模型调用
+# （qoderclicn -p ... --output-format json）直接用这份登录，不需要额外密钥。
+# 安装收尾（stage_bundle）会把这份登录配置搬给目标用户 arch 复用，
+# 这样进系统后 qodercn / qodercn-web 不用再扫一次码。
+ensure_cli() {
+  if [ -x "$QENG/qoderclicn" ] && cli --version >/dev/null 2>&1; then
+    cli --version > "$RUN/cli-version.txt" 2>/dev/null || true
+    say "qoderclicn present"
     return 0
   fi
-  # 只要 login 进程还活着，auth status 就会报一个"登录成功"的中间态，
-  # 进程一退出就没了。所以先要求登录进程已退出，再看终态。
-  if pgrep -f 'qianwen auth login' >/dev/null 2>&1; then
-    printf '[%s] auth -> login process still running, not a final state\n' "$(date +%H:%M:%S)" >> "$LOG"
-    return 1
+  say "installing qoderclicn"
+  ui_prog "准备 qoderclicn" "从官方源拉 qoderclicn 1.2.4（约 92 MB），起草方案要现场调用它。" -1 "安装 CLI"
+  st qoder -1 "downloading qoderclicn"
+  local ep=()
+  if [ -x /usr/local/bin/qorch-engines ]; then
+    ep=(timeout 900 /usr/local/bin/qorch-engines)
+  elif [ -f /run/ventoy/QORCH/pull-engines.sh ]; then
+    ep=(timeout 900 bash /run/ventoy/QORCH/pull-engines.sh)
   fi
-  local o
-  o=$(cli_auth_status)
-  printf '[%s] auth -> %s\n' "$(date +%H:%M:%S)" "$(printf %s "$o" | head -1)" >> "$LOG"
-  printf '%s' "$o" | python3 -c '
-import json, sys
-try:
-    d = json.load(sys.stdin)
-except Exception:
-    sys.exit(1)
-sys.exit(0 if d.get("authenticated") is True else 1)
-' 2>/dev/null && return 0 || return 1
+  if [ ${#ep[@]} -gt 0 ]; then
+    # pull-engines 每秒把 已下/总量 · 速度 · 剩余时间 写进 cli-status；
+    # 这一屏把它们映到 page_prog 的 ui-pct/ui-line，并把日志细节刷进瀑布流。
+    rm -f "$RUN/cli-status.txt"
+    ( "${ep[@]}" >>"$LOG" 2>&1 ) &
+    local eid=$! lastp="" lastl="" p l
+    while kill -0 "$eid" 2>/dev/null; do
+      if [ -f "$RUN/cli-status.txt" ]; then
+        { IFS= read -r p || p=""; IFS= read -r l || l=""; } < "$RUN/cli-status.txt"
+        [ -n "$p" ] || p=0
+        if [ "$p" != "$lastp" ] || [ "$l" != "$lastl" ]; then
+          ui_pct "$p" "$l"
+          lastp=$p; lastl=$l
+        fi
+      fi
+      ui_stream
+      sleep 1
+    done
+    wait "$eid" 2>/dev/null || true
+    ui_stream
+  fi
+  if [ -x "$QENG/qoderclicn" ] && cli --version >/dev/null 2>&1; then
+    cli --version > "$RUN/cli-version.txt" 2>/dev/null || true
+    say "qoderclicn installed"
+    return 0
+  fi
+  return 1
 }
 
 stage_login() {
-  step "Sign in with the Doubao app"
-  if logged_in; then
-    say "already logged in"; ok "already signed in"; return 0
+  step "Sign in to Qoder"
+  st sign-in -1 "scan the QR"
+  qorch-login
+  local rc=$?
+  if [ "$rc" -eq 5 ]; then
+    warn "CLI unavailable (download/checksum failed)"
+    die "拉不到 qoderclicn（下载或校验失败）。修好网络后重跑；或切到 tty2 手动敲 archinstall。"
+  elif [ "$rc" -ne 0 ]; then
+    warn "QR sign-in not completed"
+    die "扫码未完成。起草方案需要登录 Qoder 账号：重跑向导或切到 tty2 手动敲 archinstall。"
   fi
-  say "QR login"
-  local n=0 rc=0
-  while ! logged_in; do
-    n=$((n + 1))
-    [ "$n" -gt 3 ] && die "no sign-in after 3 tries. Run: qorch-login"
-    st sign-in -1 "scan the QR (try $n)"
-    # 只有一条登录路径：现场装 CLI，再由它自己出二维码。
-    # 二维码长什么样是 CLI 的事，不是安装器的事。
-    qorch-login
-    rc=$?
-    if [ "$rc" -eq 5 ]; then
-      # 扫码是这条通道的前置条件：没有 CLI 就没有二维码，没有登录就没有方案。
-      # 以前这里退回"跳过登录、照常安装"，等于让用户装出一台不会说话的机器。
-      warn "CLI unavailable (npm/registry); refusing to continue signed-out"
-      die "拉不到 qianwen CLI（npm 或 registry 不通）。这条通道必须先登录，不跳过。修好网络后重跑；不想登录就走 03 页的「手动 archinstall」，或用 tty2 直接敲 archinstall。"
-    fi
-    sleep 1
-  done
-  ok "signed in. credentials stay in live RAM, never in the image"
-  st signed in 100 "signed in"
+  say "QR sign-in ok"
+  if ! ensure_cli; then
+    warn "qoderclicn missing"
+    die "拉不到 qoderclicn（下载或校验失败）。修好网络后重跑；或切到 tty2 手动敲 archinstall。"
+  fi
+  if ! qoder_logged_in; then
+    warn "auth file missing after QR sign-in"
+    die "qoderclicn 未登录：没有 $QODER_CFG/.auth/user，起草方案会失败。重新扫码或切到 tty2 手动 archinstall。"
+  fi
+  say "qoder auth ok"
+  ok "signed in with qoderclicn (config carried to target for reuse)"
+  st sign-in 100 "signed in"
 }
 
 # ---------------------------------------------------------------- 3. probe
@@ -616,7 +642,7 @@ stage_probe() {
   step "This machine"
   # 登录页的瀑布泵到此为止。login.sh 现在自己会 trap EXIT 收摊，但历史上漏过：
   # 一个 ppid=1 的孤儿泵会继续每 0.5 秒把 qr.log 贴到 ui-stream，
-  # 于是后面每一屏（尤其是"起草方案"）都在闪回 installing npm。
+  # 于是后面每一屏（尤其是"起草方案"）都在闪回 qoderclicn 日志。
   # 向导是后面所有页面的主人，进这一屏就把它按掉，别赌上一个进程的自觉。
   rm -f /run/qorch/.pump /run/qorch/.pump.pid 2>/dev/null || true
   say "probing hardware"  ui_prog "读取这台机器" "CPU、内存、磁盘、固件。只读，不动盘。" -1 "probe.sh 运行中"
@@ -763,14 +789,14 @@ stage_desktop() {
   local a
   a=$(ui_list "装哪种桌面" \
       "装完的机器要进图形桌面。选一个，方案会按它配好登录管理器和中文输入法。" \
-      "KDE Plasma — 功能最全，资源占用最高（推荐）" \
+      "Xfce4 — 最轻最快，资源占用最低（推荐）" \
+      "KDE Plasma — 功能最全，资源占用最高" \
       "GNOME — 现代简洁，占用中等" \
-      "Xfce4 — 最轻最快，功能最少" \
       "保持命令行（不装桌面）") || a=4
   case "$a" in
-    1) DESKTOP_CHOICE=kde ;;
-    2) DESKTOP_CHOICE=gnome ;;
-    3) DESKTOP_CHOICE=xfce ;;
+    1) DESKTOP_CHOICE=xfce ;;
+    2) DESKTOP_CHOICE=kde ;;
+    3) DESKTOP_CHOICE=gnome ;;
     *) DESKTOP_CHOICE=none ;;
   esac
   case "$DESKTOP_CHOICE" in
@@ -808,10 +834,10 @@ stage_plan() {
     ui_stream
     [ $((t % 15)) -eq 0 ] && info "still thinking... ${t}s"
   done
-  wait $pid || die "config generation failed (login? network? bad JSON?). log: $LOG"
+  wait $pid || die "config generation failed (login expired? network? bad JSON?). log: $LOG"
   ui_stream
   [ -s "$RUN/archinstall.json" ] || die "archinstall.json is empty."
-  # 包注入（nodejs / freetype2 / wqy-microhei）已在 plan.sh 里、封口之前完成。
+  # 包注入（qrencode / freetype2 / wqy-microhei）已在 plan.sh 里、封口之前完成。
   # 这里不再改 archinstall.json：封口哈希覆盖整个配置，封口后改包必被拒装。
   ok "config received"
 }
@@ -820,8 +846,9 @@ stage_plan() {
 stage_review() {
   step "Review the config"
   say "review config"
-  python3 - "$RUN/archinstall.json" > "$RUN/review.txt" <<'PY'
-import json, sys
+  python3 - "$RUN/archinstall.json" "$RUN/review-cn.txt" "$RUN/probe.json" > "$RUN/review.txt" <<'PY'
+import json, sys, unicodedata
+
 c = json.load(open(sys.argv[1], encoding="utf-8"))
 md = ((c.get("disk_config") or {}).get("device_modifications") or [{}])[0]
 print("target     %s   wipe=yes" % md.get("device"))
@@ -847,16 +874,203 @@ pk = c.get("packages") or []
 print("packages   %d" % len(pk))
 for i in range(0, min(len(pk), 30), 6):
     print("           " + "  ".join(pk[i:i + 6]))
+
+# lvgl 确认页摘要：用户按 Enter 前必须能读到“要清哪块盘、怎么分区、装什么桌面、什么包”。
+# 每行按半角宽度控制在 78 以内（1024 宽屏 f_body 一行约 86 单位），最多 6 行。
+def wide(text):
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+def fit(text, width=78):
+    if wide(text) <= width:
+        return text
+    out = ""
+    for ch in text:
+        if wide(out + ch) > width - 1:
+            break
+        out += ch
+    return out + "…"
+
+def human_num(x):
+    try:
+        f = float(x)
+    except (TypeError, ValueError):
+        return ""
+    return ("%d" % int(f)) if f.is_integer() else ("%.1f" % f)
+
+def human_lang(loc):
+    l = str(loc.get("sys_lang") or "").lower()
+    if l.startswith("zh_cn") or l.startswith("zh-hans"):
+        return "简体中文"
+    if l.startswith("zh_tw") or l.startswith("zh_hk") or l.startswith("zh-hant"):
+        return "繁体中文"
+    if l.startswith("en"):
+        return "英文"
+    if l.startswith("ja"):
+        return "日文"
+    if l.startswith("ko"):
+        return "韩文"
+    return str(loc.get("sys_lang") or "未设置").replace("_", " ")
+
+TZ_HUMAN = {
+    "Asia/Shanghai": "上海", "Asia/Hong_Kong": "香港", "Asia/Taipei": "台北",
+    "Asia/Tokyo": "东京", "Asia/Seoul": "首尔", "Asia/Singapore": "新加坡",
+    "Europe/London": "伦敦", "Europe/Paris": "巴黎",
+    "America/New_York": "纽约", "America/Los_Angeles": "旧金山",
+    "Etc/UTC": "UTC", "UTC": "UTC",
+}
+
+def human_tz(tz):
+    if not tz:
+        return "未设置"
+    if tz in TZ_HUMAN:
+        return TZ_HUMAN[tz]
+    tail = str(tz).split("/")[-1].replace("_", " ")
+    return tail or str(tz)
+
+def size_mib(sz):
+    if not isinstance(sz, dict):
+        if isinstance(sz, (int, float)) and sz > 0:
+            return float(sz)
+        return None
+    v = sz.get("value")
+    u = str(sz.get("unit") or "").lower()
+    if v in (0, None) or u in ("b", "bytes", "rest"):
+        return None
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return None
+    if u.startswith("t"):
+        return x * 1024 * 1024
+    if u.startswith("g"):
+        return x * 1024
+    if u.startswith("m"):
+        return x
+    if u.startswith("k"):
+        return x / 1024
+    return None
+
+def human_mib(x):
+    if x is None:
+        return "剩余空间"
+    if x >= 1024:
+        return "约 %.1fG" % (x / 1024.0)
+    return "%dM" % int(round(x))
+
+dev = md.get("device") or ""
+probe = {}
+if len(sys.argv) > 3:
+    try:
+        probe = json.load(open(sys.argv[3], encoding="utf-8"))
+    except Exception:
+        probe = {}
+disk_gib = None
+for d in probe.get("disks") or []:
+    if isinstance(d, dict) and d.get("device") == dev:
+        disk_gib = d.get("sizeGiB")
+        break
+disk_sz = human_num(disk_gib)
+if disk_sz:
+    disk_txt = "将使用这块 %sG 的磁盘安装系统" % disk_sz
+else:
+    disk_txt = "将使用这块目标磁盘安装系统"
+lines = [
+    fit("磁盘　%s，原有数据会清空，并自动配好开机引导" % disk_txt),
+]
+
+parts_raw = md.get("partitions") or []
+part_mibs = [size_mib(p.get("size")) for p in parts_raw]
+known_mib = sum(x for x in part_mibs if x is not None)
+disk_mib = float(disk_gib) * 1024 if disk_gib is not None else None
+rest_mib = None
+if disk_mib is not None and known_mib > 0 and disk_mib > known_mib:
+    rest_mib = disk_mib - known_mib
+parts = []
+for idx, p in enumerate(parts_raw):
+    mp = p.get("mountpoint") or ""
+    fs = str(p.get("fs_type") or "").lower()
+    flags = [str(x).lower() for x in (p.get("flags") or [])]
+    mib = part_mibs[idx]
+    if mib is None:
+        mib = rest_mib
+    if mp in ("/boot", "/boot/efi", "/efi") or "esp" in flags:
+        role = "启动分区"
+    elif mp == "/":
+        role = "系统分区"
+    elif mp == "/home":
+        role = "家目录分区"
+    elif mp in ("[SWAP]", "") or fs == "swap":
+        role = "交换空间"
+    else:
+        role = "数据分区"
+    note = "（支持快照）" if fs == "btrfs" else ""
+    parts.append("%s %s%s" % (human_mib(mib), role, note))
+parts_txt = " + ".join(parts) if parts else "使用整块磁盘"
+lines.append(fit("分区　%s" % parts_txt))
+
+prof = c.get("profile_config") or {}
+det = ((prof.get("profile") or {}).get("details") or []) if prof else []
+if det:
+    raw_desktop = ", ".join(det)
+    low = raw_desktop.lower()
+    if low in ("xfce4", "xfce"):
+        desktop = "XFCE 轻量桌面"
+    elif "plasma" in low or "kde" in low:
+        desktop = "KDE 桌面"
+    elif "gnome" in low:
+        desktop = "GNOME 桌面"
+    else:
+        desktop = raw_desktop + " 桌面"
+else:
+    desktop = "不装桌面，开机进入命令行"
+greeter = prof.get("greeter") or ""
+login = "图形登录" if (det and greeter) else ""
+pkg_names = [str(x).lower() for x in pk]
+has_zh_input = any("fcitx" in n or "ibus" in n for n in pkg_names)
+line3 = "桌面　" + desktop
+if login:
+    line3 += " · " + login
+if has_zh_input:
+    line3 += " · 中文输入法"
+line3 += " · 系统语言：%s" % human_lang(loc)
+lines.append(fit(line3))
+lines.append(fit("系统　电脑名 %s · 时区 %s · 账号 arch（下一步设密码）"
+                 % (c.get("hostname") or "未命名", human_tz(c.get("timezone")))))
+
+def pkg_summary(pk):
+    names = [str(x).lower() for x in pk]
+    cats = []
+    if any(n in ("base", "linux", "linux-firmware", "sudo") for n in names):
+        cats.append("基础系统")
+    if any(n.startswith("networkmanager") or n in ("iwd", "dhcpcd") for n in names):
+        cats.append("网络")
+    if any(any(k in n for k in ("xfce", "lightdm", "sddm", "gdm", "plasma", "gnome", "pipewire-pulse")) for n in names):
+        cats.append("桌面")
+    if any(("fcitx" in n or "ibus" in n or "noto-fonts-cjk" in n or n.startswith("wqy-")) for n in names):
+        cats.append("中文环境")
+    line = "软件包　共 %d 个" % len(pk)
+    if cats:
+        line += "（%s）" % "、".join(cats)
+    return fit(line)
+
+lines.append(pkg_summary(pk))
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines[:6]) + "\n")
 PY
   while IFS= read -r l; do printf '          %s\n' "$l"; done < "$RUN/review.txt"
   blank
 
+  # 把同一份方案的中文摘要写进 lvgl 确认页的清单区：用户按 Enter 前先看清
+  # 清哪块盘、怎么分区、装什么桌面和包，而不是只看到一句“确认这份方案”。
+  local -a rv=()
+  while IFS= read -r l; do [ -n "$l" ] && rv+=("$l"); done < "$RUN/review-cn.txt"
+  ui_check "${rv[@]}"
+
   local a
-  a=$(ui_list "确认这份方案" "会清空 $TARGET 上的全部内容，并照此写入。" "继续安装" "先退出") \
+  a=$(ui_list "确认这份方案" "这是 AI 按硬件和你的选择起草的；确认后会清空这块磁盘，按此方案安装，下一步再设账号密码。" \
+      "核对无误，继续安装" "先退出") \
     || no_answer 1800
   [ "$a" = 1 ] || die "you quit. Nothing was written."
 }
-
 # ---------------------------------------------------------------- 7. account
 # The account name is the user's call. The model does not choose it —
 # pressing Enter takes the default, typing replaces it.
@@ -887,9 +1101,9 @@ stage_password() {
   # 凭据走 archinstall 自己的 --creds 格式：!users / !password 是明文，
   # 由 archinstall 调 crypt 生成哈希。安装器不再自己算 —— 上一版用
   # openssl passwd -6 自算，结果目标机上密码对不上，是这轮查不出来的一条。
-  QIANWEN_PW=$PASSWORD python3 - "$RUN/creds.json" "$name" <<'PY'
+  QORCH_PW=$PASSWORD python3 - "$RUN/creds.json" "$name" <<'PY'
 import json, os, sys
-pw = os.environ.pop("QIANWEN_PW")
+pw = os.environ.pop("QORCH_PW")
 json.dump({"!users": [{"username": sys.argv[2], "!password": pw,
                        "sudo": True, "groups": ["wheel"]}],
            "!root-password": pw},
@@ -1112,10 +1326,10 @@ stage_install() {
 
 # ---------------------------------------------------------------- 10. bundle
 stage_bundle() {
-  step "Put qianwen into the new system"
+  step "Put Qoder CLI into the new system"
   [ "${INSTALL_OK:-0}" = 1 ] || { warn "install failed, skipped."; return 0; }
-  say "bundle qianwen shell into target"
-  st staging CLI -1 "installing qianwen shell into the target"
+  say "bundle qoderclicn into target"
+  st staging CLI -1 "installing qoderclicn into the target"
   local part
   case "$TARGET" in
     *nvme*|*mmcblk*) part="${TARGET}p2" ;;
@@ -1128,6 +1342,10 @@ stage_bundle() {
   # 用户家目录：中文环境那一段（1136 行起）就要用，跟后面 CLI 搬运段共用一份。
   # 以前只在 CLI 段定义，set -u 一撞就整段静默退出（status=1，屏幕卡 12/13）。
   local USERH=/home/arch
+  # payload 只在 Ventoy 数据分区：/run/ventoy/QORCH（不再有 9p 宿主共享）。
+  # 这个变量必须在第一条 need_run 之前定好：以前声明写在用它的 shim 安装行之后，
+  # set -u 直接把 bundle 段撞停。
+  local PV=/run/ventoy/QORCH
   mkdir -p "$ROOTM"
   if ! mount -o subvol=@ "$part" "$ROOTM" 2>/dev/null; then
     # 挂不上 = 一样都没搬。以前这里 warn 一句就 return 0，主流程照样打 DONE，
@@ -1141,24 +1359,24 @@ stage_bundle() {
   # last-error.txt（need_* 的契约），不能再 `|| true` 混成"界面说装好了"。
   need_run "probe.sh" install -Dm755 /usr/local/lib/qorch/probe.sh "$ROOTM"/usr/local/lib/qorch/probe.sh
   need_file "probe.sh" "$ROOTM"/usr/local/lib/qorch/probe.sh
-  # 目标系统同样不搬 CLI：只落同一个壳，首次运行时从 npm 拉（钉版本）。
-  need_run "qianwen-shim" install -Dm755 "$PV"/qianwen-shim "$ROOTM"/usr/local/bin/qianwen
-  need_file "qianwen-shim" "$ROOTM"/usr/local/bin/qianwen
+  # 目标系统只落小壳；真正的 qoderclicn 二进制在下面从 live 搬到 /opt。
+  need_run "qoderclicn-shim" install -Dm755 "$PV"/qoderclicn-shim "$ROOTM"/usr/local/bin/qoderclicn
+  need_file "qoderclicn-shim" "$ROOTM"/usr/local/bin/qoderclicn
+  # 和 live 一致的用户命令名：qodercn（日常用）/ qorch-cli（脚本用）。
+  need_run "qodercn-link" ln -sfn qoderclicn "$ROOTM"/usr/local/bin/qodercn
+  need_run "qorch-cli-link" ln -sfn qoderclicn "$ROOTM"/usr/local/bin/qorch-cli
+  # 网页/手机远程控制入口：qodercn remote-control（出配对二维码/链接，配合 qoder.cn/agents）。
+  need_run "qodercn-web" install -Dm755 "$PV"/qodercn-web "$ROOTM"/usr/local/bin/qodercn-web
+  need_file "qodercn-web" "$ROOTM"/usr/local/bin/qodercn-web
   # 首启要有界面 + 一个会自己出码的东西。这两样以前是手工往目标盘塞的
   # （/etc/systemd/system/qorch-ui.service 就是手写的），换一块新盘就漏，
   # 表现成"开机到 lvgl 卡在等待官方 CLI 生成二维码…"。现在归构建链。
-  local PV=/run/ventoy/QORCH
-  # 真 U 盘上这两条路径是同一个地方；迭代期脚本从 9p 走，盘上那份是旧的。
-  # 拿错会静默装一个旧 qorch-ui 进目标盘（实测 md5 对不上，装完目标机 UI 起不来）。
-  [ -d /run/payload/QORCH ] && PV=/run/payload/QORCH
   if [ "$DESKTOP_CHOICE" = none ]; then
     # 无桌面：老逻辑，目标机首启靠 tty9 自绘界面扫码。四件产物缺一件，
     # 目标机就是黑屏或无限重启（实测 61 次），所以全部按必需项核对。
     need_run "qorch-ui-bin" install -Dm755 "$PV"/qorch-ui "$ROOTM"/usr/local/bin/qorch-ui
     need_file "qorch-ui-bin" "$ROOTM"/usr/local/bin/qorch-ui
     need_run "firstboot-login" install -Dm755 "$PV"/firstboot-login "$ROOTM"/usr/local/lib/qorch/firstboot-login
-    need_run "qrgen" install -Dm644 "$PV"/qrgen.js "$ROOTM"/usr/local/bin/qrgen.js
-    need_file "qrgen" "$ROOTM"/usr/local/bin/qrgen.js
     need_file "firstboot-login" "$ROOTM"/usr/local/lib/qorch/firstboot-login
     need_run "qorch-ui.service" install -Dm644 "$PV"/qorch-ui.service "$ROOTM"/etc/systemd/system/qorch-ui.service
     need_run "qorch-firstboot.service" install -Dm644 "$PV"/qorch-firstboot.service "$ROOTM"/etc/systemd/system/qorch-firstboot.service
@@ -1246,6 +1464,47 @@ Layout=
 0=Default
 FCEOF
     need_file "fcitx5-profile" "$ROOTM$USERH/.config/fcitx5/profile"
+    # Qoder 桌面入口：装完就能继续用安装时那个账号的 qodercn；
+    # 网页端/手机端用 qodercn-web 起本机 remote-control（首次在终端里配对，不偷偷常驻）。
+    install -d "$ROOTM$USERH/.local/share/applications" "$ROOTM$USERH/Desktop" 2>>"$LOG" || true
+    for app in qodercn qodercn-web; do
+      case "$app" in
+        qodercn)
+          cat > "$ROOTM$USERH/.local/share/applications/$app.desktop" <<'DESKTOP_EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Qoder CLI
+Name[zh_CN]=Qoder CLI
+Comment=Run Qoder CLI CN agent in a terminal
+Comment[zh_CN]=在终端里使用 Qoder Agent（沿用安装时的登录）
+Exec=/usr/local/bin/qodercn
+Icon=utilities-terminal
+Terminal=true
+Categories=Development;Utility;
+DESKTOP_EOF
+          ;;
+        qodercn-web)
+          cat > "$ROOTM$USERH/.local/share/applications/$app.desktop" <<'DESKTOP_EOF'
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Qoder Web / Mobile
+Name[zh_CN]=Qoder 网页 / 手机远程
+Comment=Start local Qoder remote-control for qoder.cn/agents
+Comment[zh_CN]=启动本机远程控制并显示配对码/链接，手机或网页继续用 Qoder Agent
+Exec=/usr/local/bin/qodercn-web
+Icon=web-browser
+Terminal=true
+Categories=Network;Development;
+DESKTOP_EOF
+          ;;
+      esac
+      install -m 755 "$ROOTM$USERH/.local/share/applications/$app.desktop" \
+        "$ROOTM$USERH/Desktop/$app.desktop" 2>>"$LOG" || true
+    done
+    need_file "qodercn-desktop" "$ROOTM$USERH/.local/share/applications/qodercn.desktop"
+    need_file "qodercn-web-desktop" "$ROOTM$USERH/.local/share/applications/qodercn-web.desktop"
     # 家目录属主不在这里做了：chown 的时机永远比"建目录"慢半步（ksecretd 崩溃
     # 就是这么来的）。所有写家目录的步骤结束后，在 stage_bundle 末尾统一做一次。
     # locale-gen 只能在目标系统里跑（生成 /usr/lib/locale/locale-archive）
@@ -1270,28 +1529,69 @@ FCEOF
   need_file "qorch-config.json" "$ROOTM"/var/log/qorch-config.json
   # 写系统盘之后必须 sync。这轮三次"文件 0 字节"（service 变空、install 变空、
   # systemd 报 203 EXEC）都是同一件事：页缓存没落盘就复位，文件成了空壳。
-  # ---- 把 live 里这一版 qianwen 搬进新系统 --------------------------------
-  # 25M 的 npm 树，装盘直接搬，进系统不用再下。
-  # 登录态不搬：qianwen 凭据在钥匙串/加密文件里、跟机器绑定；首启自己 auth login。
-  local CLIOPT=/opt/qianwen-cli
-  local QSRC=/run/qorch/engines/qianwen
-  if [ -d "$QSRC/node_modules/@qianwenai/qianwen-cli" ]; then
-    ui_prog "把 qianwen 一起带进新系统" "安装盘上这份 1.15.0 直接搬过去，进系统不用重新下载。" -1 "复制中"
+  # ---- 把 live 里这一版 qoderclicn 搬进新系统 -----------------------------
+  # 205M 原生二进制，装盘直接搬，进系统不用再下；登录配置在下面单独搬给 arch。
+  local CLIOPT=/opt/qoder-cli
+  local QSRC="$QENG/qoderclicn"
+  local CLI_VER=""
+  [ -s "$RUN/cli-version.txt" ] && CLI_VER=$(head -1 "$RUN/cli-version.txt" 2>/dev/null || true)
+  [ -n "$CLI_VER" ] || CLI_VER=1.2.4
+  if [ -x "$QSRC" ]; then
+    ui_prog "把 qoderclicn 一起带进新系统" "安装盘上这份 $CLI_VER 直接搬过去，进系统不用重新下载。" -1 "复制中"
     need_run "cli-dir" install -d "$ROOTM$CLIOPT"
-    need_run "cli-copy" cp -a "$QSRC/node_modules" "$ROOTM$CLIOPT/"
-    need_file "cli-entry" "$ROOTM$CLIOPT/node_modules/.bin/qianwen"
-    printf '%s\n' "1.15.0" > "$ROOTM$CLIOPT/VERSION" 2>/dev/null || true
-    install -d "$ROOTM"/usr/local/bin
-    cat > "$ROOTM"/usr/local/bin/qianwen <<'SH'
-#!/bin/sh
-# qorch: 用安装盘搬过来的 qianwen（/opt/qianwen-cli），首启不重下载。
-exec /opt/qianwen-cli/node_modules/.bin/qianwen "$@"
-SH
-    chmod 755 "$ROOTM"/usr/local/bin/qianwen 2>/dev/null || need_fail "qianwen-shim:mode" "chmod 755 failed"
-    ok "qianwen 1.15.0 carried (no re-download on first boot)"
+    need_run "cli-copy" install -m 755 "$QSRC" "$ROOTM$CLIOPT/qoderclicn"
+    need_file "cli-entry" "$ROOTM$CLIOPT/qoderclicn"
+    "$QSRC" --version > "$ROOTM$CLIOPT/VERSION" 2>/dev/null || printf '%s\n' "${CLI_VER:-1.2.4}" > "$ROOTM$CLIOPT/VERSION"
+    ok "qoderclicn ${CLI_VER:-1.2.4} carried (no re-download on first boot)"
   else
-    warn "no live qianwen to carry; target keeps the on-demand shell"
+    warn "no live qoderclicn to carry; target keeps the on-demand shell"
   fi
+
+  # ---- 复用安装时那次登录：qodercn 配置落到目标用户家目录 ----------------
+  # 用户已经在 live 里亲手扫码登录过（.auth/user 非空）；把 qoderclicn 自己的
+  # 配置目录原样带给 arch，进系统后 qodercn / qodercn-web 直接能用，不用再扫一次。
+  # 只搬配置；不打印凭据内容、不进日志；临时目录/日志/凭据事务锁留在 live。
+  local QCFG_SRC="$QODER_CFG"
+  local QCFG_DST="$ROOTM$USERH/.qoder-cn"
+  if [ -s "$QCFG_SRC/.auth/user" ]; then
+    install -d -m 700 "$QCFG_DST" 2>>"$LOG" || true
+    need_run "qoder-config" cp -a "$QCFG_SRC"/. "$QCFG_DST"/
+    rm -rf "$QCFG_DST/tmp" "$QCFG_DST/logs" "$QCFG_DST/.auth/.credential-transaction" 2>/dev/null || true
+    chmod -R go-rwx "$QCFG_DST" 2>>"$LOG" || true
+    need_file "qoder-auth" "$QCFG_DST/.auth/user"
+    ok "signed-in qoderclicn config carried for arch (reuse without a second QR)"
+  else
+    warn "no live qoderclicn config to carry; sign in again on the target"
+  fi
+  # qoderclicn 1.2.4 的 ui.language 未设置时强制英文（不看 LANG）；目标用户默认简体中文。
+  # 合并已有 settings.json，保留用户其它设置；显式写过的语言不覆盖。
+  install -d -m 700 "$QCFG_DST" 2>>"$LOG" || true
+  python3 - "$QCFG_DST/settings.json" <<'PY' >>"$LOG" 2>&1 || need_fail "qoder-settings" "cannot write $QCFG_DST/settings.json"
+import json, os, sys
+p = sys.argv[1]
+cfg = {}
+if os.path.exists(p) and os.path.getsize(p) > 0:
+    try:
+        with open(p, encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = {}
+if not isinstance(cfg, dict):
+    cfg = {}
+ui = cfg.get("ui")
+if not isinstance(ui, dict):
+    ui = {}
+if not ui.get("language"):
+    ui["language"] = "zh-CN"
+cfg["ui"] = ui
+tmp = p + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+os.chmod(tmp, 0o600)
+os.replace(tmp, p)
+PY
+  need_file "qoder-settings" "$QCFG_DST/settings.json"
 
   # ---- 这台机器的记忆：装了什么、怎么装的、跑哪版 CLI ------------------
   local MEMD=/var/lib/qorch/machine
@@ -1321,7 +1621,7 @@ L.append("装法：qorch（AI 起草 archinstall 配置，图形界面全程陪�
 L.append("装的系统：Arch Linux，桌面 %s" % DESKTOP_NAME)
 L.append("磁盘方案：同目录的 archinstall.json（分区、文件系统、引导）")
 if ver:
-    L.append("qianwen CLI 版本：%s（安装盘上那一版直接搬过来的，不是首启重下的）" % ver)
+    L.append("qoderclicn 版本：%s（安装盘上那一版直接搬过来的，不是首启重下的）" % ver)
 if pk:
     L.append("\n## 装了这些包（%d 个）\n" % len(pk))
     L.append("```")
@@ -1329,8 +1629,15 @@ if pk:
         L.append(" ".join(pk[i:i + 6]))
     L.append("```")
 L.append("\n## 以后想让 AI 接着帮你弄\n")
-L.append("把这个目录告诉 qianwen 就行：/var/lib/qorch/machine/")
+L.append("把这个目录告诉 qoderclicn 就行：/var/lib/qorch/machine/")
 L.append("里面有：probe.json（硬件）、archinstall.json（分区与包）、cli-version.txt。")
+L.append("\n## 用 Qoder（已随安装带进系统，登录配置也带过来了）\n")
+L.append("- 终端里直接敲 `qodercn` 就能继续用安装时的账号；`qodercn --version` 看版本。")
+L.append("- CLI 界面默认简体中文（~/.qoder-cn/settings.json 的 ui.language 为 zh-CN）。")
+L.append("- 网页/手机远程控制：终端运行 `qodercn-web`，按屏幕上的二维码/链接配对，")
+L.append("  之后在 https://qoder.cn/agents 继续用 Qoder Agent。")
+if DESKTOP_NAME != "none":
+    L.append("- 桌面上的 Qoder CLI 与 Qoder 网页 / 手机远程两个图标就是这两个入口。")
 open(os.path.join(memd, "SUMMARY.md"), "w").write("\n".join(L) + "\n")
 print("machine memory written:", memd)
 PY
@@ -1349,16 +1656,18 @@ PY
     chown -R 1000:1000 "$ROOTM$USERH" 2>>"$LOG" \
       || need_fail "chown:home" "chown -R 1000:1000 $ROOTM$USERH failed"
   fi
-  # /opt 下那份 qianwen 树也要归 1000，否则首启写不动自己的缓存
-  if [ -d "$ROOTM$CLIOPT/node_modules" ]; then
-    chown -R 1000:1000 "$ROOTM$CLIOPT/node_modules" 2>>"$LOG" \
-      || need_fail "chown:cli-runtime" "$ROOTM$CLIOPT/node_modules"
+  # /opt 下那份 qoderclicn 也归 1000，用户才能用 qoderclicn update 自更新
+  if [ -d "$ROOTM$CLIOPT" ]; then
+    chown -R 1000:1000 "$ROOTM$CLIOPT" 2>>"$LOG" \
+      || need_fail "chown:cli-runtime" "$ROOTM$CLIOPT"
   fi
 
   # ---- 收尾探针：不信任何一步的返回值，只认盘上真的有这些文件 ----------
   # 这一步是"界面说装好了"和"盘上确实装好了"之间唯一的对照。
   local f
-  for f in usr/local/lib/qorch/probe.sh usr/local/bin/qianwen etc/locale.conf \
+  for f in usr/local/lib/qorch/probe.sh usr/local/bin/qoderclicn usr/local/bin/qodercn \
+           usr/local/bin/qodercn-web etc/locale.conf \
+           home/arch/.qoder-cn/settings.json \
            var/log/qorch-config.json var/lib/qorch/machine/SUMMARY.md; do
     need_file "probe:$f" "$ROOTM/$f"
   done
@@ -1377,7 +1686,7 @@ PY
   sync
   if [ "$BUNDLE_OK" = 1 ]; then
     ok "machine notes at /var/lib/qorch/machine/SUMMARY.md"
-    ok "target carries qianwen 1.15.0 and this machine's install notes"
+    ok "target carries qoderclicn $CLI_VER and this machine's install notes"
     st staged 100 "ready to reboot"
   else
     # 缺必需产物时不许再说"装好了"：屏幕给数量，证据进 last-error（随 machine 进目标机）。

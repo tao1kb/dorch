@@ -1,0 +1,8 @@
+#!/bin/sh
+# qorch: Qoder CLI CN remote-control for Qoder web / mobile (https://qoder.cn/agents).
+# Run this in a terminal. It prints a pairing QR/URL; scan or open it with the
+# same Qoder account. Keep the machine awake while remote tasks run.
+export HOME="${HOME:-/home/arch}"
+export NO_BROWSER="${NO_BROWSER:-true}"
+cd "$HOME" || exit 1
+exec /usr/local/bin/qodercn remote-control --directory "$HOME" "$@"

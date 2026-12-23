@@ -1,0 +1,41 @@
+#!/bin/sh
+# qorch: target-machine wrapper for qoderclicn.
+# The installer carries the live binary to /opt/qoder-cli. If it is missing
+# (for example a manual install), fetch the pinned release once and verify sha256.
+set -u
+BIN=${QODER_BIN:-/opt/qoder-cli/qoderclicn}
+if [ -x "$BIN" ]; then
+  exec "$BIN" "$@"
+fi
+
+VER=1.2.4
+URL="https://static.qoder.com.cn/qoder-cli-cn/releases/$VER/qoderclicn-linux-x64.tar.gz"
+SHA="c5770d1d522213b2995ac7c04772bc92873863aa8383fa018bd8c588807119fa"
+DIR="${XDG_DATA_HOME:-${HOME:-/root}/.local/share}/qoder-cli"
+BIN="$DIR/qoderclicn"
+
+if [ ! -x "$BIN" ]; then
+  command -v curl >/dev/null 2>&1 || {
+    echo "qoderclicn: /opt/qoder-cli/qoderclicn missing and curl unavailable" >&2
+    exit 127
+  }
+  command -v sha256sum >/dev/null 2>&1 || {
+    echo "qoderclicn: sha256sum unavailable" >&2
+    exit 127
+  }
+  T=$(mktemp -d) || exit 1
+  echo "qoderclicn: downloading $VER..." >&2
+  if ! curl -fL --retry 2 --connect-timeout 15 -o "$T/q.tar.gz" "$URL" >&2; then
+    rm -rf "$T"; echo "qoderclicn: download failed" >&2; exit 5
+  fi
+  if ! echo "$SHA  $T/q.tar.gz" | sha256sum -c - >/dev/null 2>&1; then
+    rm -rf "$T"; echo "qoderclicn: sha256 mismatch" >&2; exit 5
+  fi
+  if ! tar -xzf "$T/q.tar.gz" -C "$T" ./qoderclicn >&2; then
+    rm -rf "$T"; echo "qoderclicn: extract failed" >&2; exit 5
+  fi
+  mkdir -p "$DIR" || { rm -rf "$T"; exit 5; }
+  install -m755 "$T/qoderclicn" "$BIN" || { rm -rf "$T"; exit 5; }
+  rm -rf "$T"
+fi
+exec "$BIN" "$@"

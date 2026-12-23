@@ -151,7 +151,7 @@ def network():
 def tools():
     return {
         "archinstall": sh("pacman -Q archinstall 2>/dev/null").replace("archinstall ", ""),
-        "qianwen": sh("/run/qorch/engines/qianwen/node_modules/.bin/qianwen version 2>/dev/null | head -1"),
+        "qoderclicn": sh("/run/qorch/engines/qoder/qoderclicn --version 2>/dev/null | head -1"),
         "kernel": os.uname().release,
     }
 
