@@ -1,0 +1,98 @@
+#!/bin/sh
+# 双语契约：TTY/日志一律英文（内核控制台无 CJK 字形，中文全变 ?）。
+export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
+# qorch 目标系统首启登录。
+#
+# 和 live 里的 login.sh 不是一份东西：live 里向导占 tty1，要 chvt 9 抢 VT、
+# 自己拉起 qorch-ui；到了目标系统，qorch-ui 已经是 tty9 上的常驻服务，
+# 每 300ms 轮询 /tmp/qr.png。所以这里只做一件事：没登录就出码，把 PNG 放到
+# /tmp/qr.png，剩下的交给 lvgl 画。
+#
+# 不阻塞系统：无网/出码失败只写原因和状态，退出码不拖到 systemd 失败循环，
+# 用户随时可以 systemctl restart qorch-firstboot 重试。
+set -u
+LOG=/var/log/qorch-firstboot.log
+QR=/tmp/qr.png
+mkdir -p /run/qorch
+: > /tmp/qr.txt 2>/dev/null || true
+
+say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+state() { printf '%s\n' "$1" > /tmp/doubao-login-state 2>/dev/null || true; }
+
+online() { ip route get 1.1.1.1 >/dev/null 2>&1; }
+signed_in() {
+  # 登录态不随安装继承（device identity 绑 machine-id + OSCrypt 绑 keyring），
+  # 首启正常都要现扫一次码。这里仍以目标用户身份先问一次：
+  # 用户若在系统里自己登录过（或 restart 过本服务），就不该再让他扫一遍。
+  #
+  # 判据必须是退出码，不能 grep 文案：CLI 在找不到凭据目录时照样打印
+  # "登录成功，账号已通过验证 / 用户 ID"，那是假成功（docs/live-pitfalls.md 第 15 条）。
+  # 有 HOME、没凭据 → rc=4 (login_required)；没 HOME → rc=0，正是这里踩过的坑。
+  if id arch >/dev/null 2>&1; then
+    timeout 15 runuser -u arch -- env HOME=/home/arch doubao auth status >/dev/null 2>&1 && return 0
+  fi
+  HOME=/root timeout 15 doubao auth status >/dev/null 2>&1
+}
+
+: > "$LOG"
+say "first boot sign-in"
+
+# 1. 等网。最多 60s，别把首启拖死。
+i=0
+while [ "$i" -lt 30 ]; do
+  online && break
+  i=$((i + 1))
+  sleep 2
+done
+if ! online; then
+  say "no network: skip QR. plug a cable, then: systemctl restart qorch-firstboot"
+  state "no-network"
+  exit 0
+fi
+say "network up"
+
+if signed_in; then
+  say "already signed in"
+  state "signed-in"
+  exit 0
+fi
+
+# 2. 出码。CLI 自己把 PNG 路径打在 QR_IMAGE= 那行。
+say "doubao login --qr=png"
+setsid doubao login --qr=png > /tmp/qr.txt 2>&1 </dev/null &
+i=0
+while [ "$i" -lt 60 ]; do
+  grep -q '\.png' /tmp/qr.txt 2>/dev/null && break
+  i=$((i + 1))
+  sleep 0.5
+done
+path=$(grep -oE '/[^[:space:]]+\.png' /tmp/qr.txt | head -1)
+if [ -z "$path" ]; then
+  # CLI 输出恒中文（实测 LC_ALL=C.UTF-8 也有非 ASCII），只进文件，不进 journal。
+  say "no qr png from the CLI; raw CLI output kept at /tmp/qr.txt"
+  sed -n '1,3p' /tmp/qr.txt >>/var/log/qorch-firstboot.log 2>/dev/null || true
+  state "no-qr"
+  exit 1
+fi
+install -m600 "$path" "$QR" 2>/dev/null || cp -f "$path" "$QR"
+chmod 600 "$QR" 2>/dev/null || true
+say "qr ready: $path -> $QR ($(stat -c%s "$QR" 2>/dev/null) bytes)"
+
+# 3. 等扫码。CLI 进程退出才算终态（它活着时 auth status 会给假成功）。
+i=0
+while [ "$i" -lt 300 ]; do
+  pgrep -f 'doubao login' >/dev/null 2>&1 || break
+  i=$((i + 1))
+  sleep 1
+done
+sleep 1
+rm -f "$QR"
+
+if signed_in; then
+  say "signed in"
+  state "signed-in"
+  exit 0
+fi
+say "not signed in; retry: systemctl restart qorch-firstboot"
+state "not-signed-in"
+exit 1

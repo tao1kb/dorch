@@ -1,0 +1,449 @@
+#!/usr/bin/env bash
+# qorch · archinstall 配置生成
+#
+# 探针 → 提示词 → doubao -p → 抽 JSON → 补机械字段 → 安全校验 → archinstall.json
+#
+# 设计原则（审计 2026-12-19 之后）：
+#   - 模型直接产出 archinstall 的 config 结构，字段名用官方的那一套。
+#   - 脚本只做两件事：补机械字段（obj_id/sector_size/start/dev_path 这类
+#     不该让语言模型算的东西），和安全校验。不做语义翻译 —— 之前那层
+#     plan2archinstall.py 就是翻译层，它引入了 5 个 KeyError。
+#   - 密码不进这个文件。密码由向导写进 creds.json（--creds）。
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUT="$(pwd)/archinstall.json"
+HW=""
+DISK=""
+MODEL=""
+TIMEOUT=600
+ESPSIZE=512
+WORKDIR="$(mktemp -d /tmp/qorch-plan.XXXXXX)"
+
+usage() {
+  cat <<'EOF'
+用法: plan.sh [选项]
+  --out <path>     输出 archinstall 配置（默认 ./archinstall.json）
+  --hw <path>      复用已有探针快照，不重新采集
+  --disk <dev>     锁定目标盘（向导里用户已选的盘），模型不得另选
+  --model <id>     指定模型
+  --timeout <秒>   单次调用超时（默认 600）
+  --workdir <dir>  模型工作目录（默认临时目录）
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT="$2"; shift 2 ;;
+    --hw) HW="$2"; shift 2 ;;
+    --disk) DISK="$2"; shift 2 ;;
+    --model) MODEL="$2"; shift 2 ;;
+    --timeout) TIMEOUT="$2"; shift 2 ;;
+    --workdir) WORKDIR="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "未知参数：$1" >&2; exit 64 ;;
+  esac
+done
+
+say() { printf '\033[1;34m[qorch]\033[0m %s\n' "$*" >&2; }
+die() { printf '\033[1;31m[qorch]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ---------- 0. 前置检查 ----------
+command -v doubao >/dev/null || die "找不到 doubao，先跑 scripts/bundle-qorch.sh 或装 CLI"
+command -v python3 >/dev/null || die "缺少 python3"
+
+if ! doubao auth status >/dev/null 2>&1; then
+  die "未登录。先执行：doubao login"
+fi
+say "登录态正常"
+
+# ---------- 1. 探针 ----------
+if [ -z "$HW" ]; then
+  HW="$WORKDIR/probe.json"
+  say "采集硬件快照…"
+  "$HERE/probe.sh" > "$HW"
+fi
+say "快照：$HW"
+
+# ---------- 2. 提示词 ----------
+PROMPT="$WORKDIR/prompt.txt"
+python3 - "$HW" "$PROMPT" "${DISK:-}" <<'PY'
+import json, sys
+
+hw = json.load(open(sys.argv[1], encoding="utf-8"))
+pinned = (sys.argv[3] if len(sys.argv) > 3 else "").strip()
+if pinned:
+    known = {d.get("device") for d in hw.get("disks") or []}
+    if pinned not in known:
+        print(f"锁定的目标盘 {pinned} 不在探针结果里", file=sys.stderr)
+        sys.exit(2)
+
+rules = """
+你是 qorch 的 archinstall 配置生成器。唯一产物是一份 JSON，直接喂给
+`archinstall --config`。不执行命令，不解释，不输出 JSON 之外的任何文字。
+
+这份配置描述的是一台全新的整机安装：目标盘会被完全擦除。
+
+硬性约束（违反任一条会被校验器否决，草案作废）：
+1. disk_config.device_modifications[0].device 必须是 probe 里的某块整盘，
+   wipe 必须为 true。不支持双系统、不支持保留原有数据。
+2. 分区表用 GPT。第一个分区必须是 fat32、挂 /boot、flags 为 ["boot"]、
+   length 512 MiB —— UEFI 的 ESP。
+3. 剩下全部空间给根分区：btrfs 或 ext4 或 xfs，三选一，不要混用。
+   根分区 mountpoint 必须是 "/"。
+4. 根分区若用 btrfs，btrfs 必须写空数组 [] —— 交给 archinstall 按官方默认布局
+   建子卷（本地 4.5 实测建出 @ @home @log @pkg @snapshots，根落 @）。
+   禁止自己写 @home / @log / @pkg / @snapshots 等自定义 subvolume 列表，
+   也不要单独切 /var（上游有明确警告）。空数组不等于单根，别指望它单根。
+5. 不要写 LUKS、不要写 encryption。
+6. packages 只写 Arch 官方仓库的真实包名，必须包含 base、linux、linux-firmware、
+   sudo、networkmanager。禁止任何 shell 字符、空格、版本号。
+   （别自作主张加编辑器/字体/显卡包：向导按桌面路径补，模型补了也是重复。）
+7. 不要写 users、root_enc_password、password 之类的凭据字段 —— 密码由向导
+   单独写进 creds 文件。你在 JSON 里一旦出现密码字段，草案作废。
+8. hostname 小写字母数字连字符；timezone 用真实时区名；locale_config 里
+   sys_lang 用 en_US、sys_enc 用 UTF-8、kb_layout 用 us。
+   系统 locale 必须是英文：纯文本 TTY 没有 CJK 字形，中文会全变成 ?。
+   桌面中文由 KDE 自己的 plasma-localerc 负责，lvgl 的中文走打包字体，
+   都不依赖系统 locale。
+9. bootloader 用 Systemd-boot（UEFI）。kernels 用 ["linux"]。
+10. profile_config：desktop 只能是 KDE Plasma / GNOME / Xfce4，或者 null（不装桌面）。
+    装桌面就配 sddm（KDE）或 lightdm（GNOME/Xfce4）。
+    注意：用户在向导里已经现场选过桌面（desktop.choice），你的 desktop 会被
+    覆盖成那个选择——不要自作主张给 null，按用户选的写。
+    profile_config.gfx_driver 同样由脚本按硬件快照覆盖，你不要填，填了也会被改。
+11. 磁盘选择：%s
+
+你只需要给这些字段，其余机械字段（obj_id、sector_size、start、dev_path、
+status、type、mount_options）由脚本补齐，给了也会被覆盖：
+
+{
+  "script": "guided",
+  "hostname": "qorch",
+  "timezone": "Asia/Shanghai",
+  "locale_config": {"sys_lang": "en_US", "sys_enc": "UTF-8", "kb_layout": "us"},
+  "kernels": ["linux"],
+  "bootloader_config": {"bootloader": "Systemd-boot", "uki": false, "removable": false},
+  "disk_config": {
+    "config_type": "manual_partitioning",
+    "device_modifications": [{
+      "device": "/dev/vda",
+      "wipe": true,
+      "partitions": [
+        {"length": 512, "unit": "MiB", "fs_type": "fat32", "mountpoint": "/boot", "flags": ["boot"]},
+        {"length": "rest", "unit": "MiB", "fs_type": "btrfs", "mountpoint": "/",
+         "btrfs": []}
+      ]
+    }]
+  },
+  "packages": ["base", "linux", "linux-firmware", "sudo", "networkmanager"],
+  "profile_config": null,
+  "swap": {"enabled": true, "algorithm": "zstd"},
+  "services": ["NetworkManager"]
+}
+
+根分区 length 写字符串 "rest"，表示吃掉剩余空间。其它分区 length 用 MiB 整数。
+""" % ((f"用户已在向导里选定 {pinned}，device 必须是这块盘，不要考虑其它盘。")
+       if pinned else
+       ("优先选没有已挂载分区、容量 >= 20GiB 的盘；只有一块候选就选它；"
+        "多块时选容量最大的。"))
+
+open(sys.argv[2], "w", encoding="utf-8").write(
+    rules + "\n=== 硬件快照（唯一事实来源）===\n" +
+    json.dumps(hw, ensure_ascii=False, indent=2, sort_keys=True))
+PY
+
+say "提示词 $(wc -c < "$PROMPT") 字节，调用模型…"
+
+# ---------- 3. 调用 ----------
+RAW="$WORKDIR/raw.txt"
+set +e
+DOUBAO_ARGS=(-p - -C "$WORKDIR" --output-format json)
+[ -n "$MODEL" ] && DOUBAO_ARGS+=(--model "$MODEL")
+timeout "$TIMEOUT" doubao "${DOUBAO_ARGS[@]}" < "$PROMPT" > "$RAW" 2>"$WORKDIR/err.txt"
+rc=$?
+set -e
+if [ $rc -ne 0 ]; then
+  say "模型调用返回 $rc，stderr："
+  tail -20 "$WORKDIR/err.txt" >&2 || true
+fi
+[ -s "$RAW" ] || die "模型没有输出"
+
+# ---------- 4. 抽取 JSON ----------
+CFG_TMP="$WORKDIR/cfg.raw.json"
+python3 - "$RAW" "$CFG_TMP" <<'PY' || die "输出里找不到合法 JSON"
+import json, re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+
+# doubao --output-format json 把正文包在 {"result":{"content":"..."}} 里
+try:
+    env = json.loads(text)
+    if isinstance(env, dict):
+        r = env.get("result")
+        if isinstance(r, dict) and isinstance(r.get("content"), str):
+            text = r["content"]
+        elif isinstance(r, str):
+            text = r
+except Exception:
+    pass
+
+cands = []
+for m in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S):
+    cands.append(m.group(1))
+for start in [i for i, ch in enumerate(text) if ch == "{"]:
+    depth, in_str, esc = 0, False, False
+    for j in range(start, len(text)):
+        ch = text[j]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                cands.append(text[start:j + 1])
+                break
+
+for c in cands:
+    try:
+        obj = json.loads(c)
+    except Exception:
+        continue
+    if isinstance(obj, dict) and "disk_config" in obj:
+        json.dump(obj, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        print("extracted", file=sys.stderr)
+        sys.exit(0)
+print("no-json", file=sys.stderr)
+sys.exit(1)
+PY
+
+# ---------- 5. 补机械字段 ----------
+# 这些值不该由语言模型算：uuid、扇区大小、分区起点、dev_path、状态。
+# 覆盖而不是信任模型给的值 —— 模型给错了也不会污染磁盘。
+python3 - "$CFG_TMP" "$ESPSIZE" "$HW" "$DISK" <<'PY'
+import json, sys, uuid
+
+path, esp_mib = sys.argv[1], int(sys.argv[2])
+hw_path, disk_dev = sys.argv[3], sys.argv[4]
+disk_mib = 0
+if hw_path and disk_dev:
+    try:
+        hw = json.load(open(hw_path, encoding="utf-8"))
+        for d in hw.get("disks") or []:
+            if d.get("device") == disk_dev:
+                disk_mib = int(round(float(d.get("sizeGiB") or 0) * 1024))
+                break
+    except Exception as e:
+        sys.exit(f"读探针失败：{e}")
+cfg = json.load(open(path, encoding="utf-8"))
+
+if not isinstance(cfg.get("disk_config"), dict):
+    sys.exit("disk_config 缺失")
+mods = cfg["disk_config"].get("device_modifications") or []
+if len(mods) != 1:
+    sys.exit(f"只允许一块目标盘，实际 {len(mods)}")
+if not cfg["disk_config"].get("config_type"):
+    cfg["disk_config"]["config_type"] = "manual_partitioning"
+
+mod = mods[0]
+parts = mod.get("partitions") or []
+if not parts:
+    sys.exit("没有任何分区")
+
+cursor = 1  # MiB，GPT 之后第一个可用位置
+out = []
+for i, p in enumerate(parts):
+    length = p.get("length")
+    unit = (p.get("unit") or "MiB")
+    if length != "rest":
+        # 模型可能只给数字，也可能给 "512MiB"
+        if isinstance(length, str):
+            s = length.strip().lower()
+            for suf, mul in (("gib", 1024), ("mib", 1)):
+                if s.endswith(suf):
+                    length = float(s[:-3]) * mul
+                    break
+            else:
+                length = float(s)
+        if unit.lower() == "gib":
+            length = float(length) * 1024
+        length = int(round(float(length)))
+    out.append((p, length))
+    if length != "rest":
+        cursor += length
+
+# 最后一个分区如果没写 "rest"，把余量给它，避免手算漏掉尾部空间
+last_p, last_len = out[-1]
+if last_len != "rest":
+    out[-1] = (last_p, "rest")
+
+partitions = []
+cursor = 1
+for idx, (p, length) in enumerate(out):
+    fs = (p.get("fs_type") or "").lower()
+    mnt = p.get("mountpoint")
+    if length == "rest":
+        if not disk_mib:
+            sys.exit("目标盘容量未知，无法把 rest 换算成精确值")
+        length = disk_mib - cursor - 1  # 末尾留 1 MiB 对齐余量
+        if length <= 0:
+            sys.exit(f"rest 换算结果 {length} MiB，空间不足")
+    size_obj = {"value": int(length), "unit": "MiB",
+                "sector_size": {"value": 512, "unit": "B"}}
+    entry = {
+        "obj_id": str(uuid.uuid4()),
+        "status": "create",
+        "type": "primary",
+        "start": {"value": cursor, "unit": "MiB",
+                  "sector_size": {"value": 512, "unit": "B"}},
+        "size": size_obj,
+        "fs_type": fs,
+        "mountpoint": mnt,
+        "mount_options": list(p.get("mount_options") or []),
+        "flags": list(p.get("flags") or []),
+        "btrfs": list(p.get("btrfs") or []),
+        "dev_path": None,
+    }
+    partitions.append(entry)
+    if length != "rest":
+        cursor += length
+
+# ESP 必须是第一个分区
+if partitions[0]["fs_type"] != "fat32" or partitions[0]["mountpoint"] != "/boot":
+    sys.exit("第一个分区必须是 fat32 的 /boot（ESP）")
+if int(partitions[0]["size"]["value"]) != esp_mib:
+    partitions[0]["size"]["value"] = esp_mib
+# archinstall 用 PartitionFlag.ESP 识别 EFI 分区（is_efi 只看 ESP，不看 boot）
+partitions[0]["flags"] = ["boot", "esp"]
+
+_total = sum(int(p["size"]["value"]) for p in partitions)
+if disk_mib and _total + 1 > disk_mib:
+    sys.exit(f"分区总长 {_total} MiB 超出盘容量 {disk_mib} MiB")
+
+mod["device"] = mod.get("device")
+mod["wipe"] = True
+mod["partitions"] = partitions
+cfg["disk_config"]["device_modifications"] = [mod]
+
+# 顶层补齐：这些字段 archinstall 允许省略，写明更稳
+cfg.setdefault("script", "guided")
+cfg.setdefault("silent", False)
+cfg.setdefault("ntp", True)
+cfg.setdefault("offline", False)
+cfg.setdefault("no_pkg_lookups", False)
+cfg.setdefault("kernels", ["linux"])
+cfg.setdefault("mirror_config", {})
+cfg.setdefault("network_config", {"type": "nm"})
+cfg.setdefault("pacman_config", {"parallel_downloads": 5, "color": False})
+cfg.pop("users", None)
+cfg.pop("root_enc_password", None)
+cfg.pop("!root-password", None)
+cfg.pop("!users", None)
+
+json.dump(cfg, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print(f"normalized {len(partitions)} partitions on {mod['device']}", file=sys.stderr)
+PY
+
+# ---------- 6. 安全校验 ----------
+say "校验配置…"
+if ! python3 "$HERE/validate.py" "$CFG_TMP" --hw "$HW"; then
+  cp "$CFG_TMP" "${OUT%.json}.rejected.json" 2>/dev/null || true
+  die "配置未通过校验，已留证到 ${OUT%.json}.rejected.json；不写盘"
+fi
+
+# 按路径注入，不对所有路径都注入同一组包：
+#   nodejs —— 目标系统要接着用 live 里这一版 CLI，CLI 是 node 脚本：两条路都要。
+#   freetype2 + wqy-microhei —— 只有"无桌面"那条路会起 tty9 的 lvgl 界面：
+#     qorch-ui 动态链 libfreetype.so.6（连带 libpng/libbrotli/bzip2/zlib），缺了
+#     开机 tty9 无限重启（实测 61 次）；wqy-microhei 是 UI 写死的字体路径。
+#     桌面路径不启 lvgl 单元，字体由 Plasma/GNOME/Xfce 自己拉，这两包是白装。
+# 这些必须在**封口之前**进包列表——封口是最后一步，封口后一改就 hash 不符、dry-run 拒装。
+# 桌面选择文件：向导写在 /run/qorch/desktop.choice；单测要换路径，留一个覆盖口。
+DESKTOP_CHOICE_FILE=${QORCH_DESKTOP_CHOICE_FILE:-/run/qorch/desktop.choice}
+python3 - "$CFG_TMP" "$DESKTOP_CHOICE_FILE" <<'PY' || die "cannot add packages"
+import json, sys
+p, choicefile = sys.argv[1], sys.argv[2]
+try:
+    choice = open(choicefile, encoding="utf-8").read().strip()
+except OSError:
+    choice = ""
+if choice not in ("kde", "gnome", "xfce"):
+    choice = "none"          # 没写/写坏都按无桌面处理，和向导的兜底一致
+c = json.load(open(p, encoding="utf-8"))
+pk = list(c.get("packages") or [])
+need = ["nodejs"]
+if choice == "none":
+    need += ["freetype2", "wqy-microhei"]
+for n in need:
+    if n not in pk:
+        pk.append(n)
+c["packages"] = pk
+json.dump(c, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print(f"packages[desktop={choice}]:", " ".join(pk), file=sys.stderr)
+PY
+
+# ---------- 5.5 桌面：以现场选择为准 ----------
+# 模型可以自己挑 null，但它看不到用户在向导里选了什么。桌面决定登录管理器和
+# 包组，必须在封口之前写死，否则顶层补齐再补也补不回 sddm/输入法/字体。
+CHOICE="$(cat /run/qorch/desktop.choice 2>/dev/null || echo none)"
+case "$CHOICE" in kde|gnome|xfce|none) ;; *) say "未知 desktop.choice=$CHOICE，按 none 处理"; CHOICE=none ;; esac
+say "桌面选择：$CHOICE"
+
+python3 - "$CFG_TMP" "$CHOICE" "$HW" "$HERE" <<'PY' || die "cannot apply desktop choice"
+import json, sys
+
+p, choice, hwpath, here = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+sys.path.insert(0, here)
+# 显卡档位在 gfx.py 里（可单测，见 tests/test_gfx.py）；plan.sh 只负责调用。
+# 口径：只有整机纯 NVIDIA 才切，AMD/Intel 留在 All open-source。
+from gfx import pick_gfx
+
+c = json.load(open(p, encoding="utf-8"))
+MAP = {
+    "kde":   ("KDE Plasma", "sddm",
+              ["plasma-desktop", "sddm", "pipewire-pulse", "fcitx5-im",
+               "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
+    "gnome": ("GNOME", "lightdm",
+              ["gnome", "lightdm", "pipewire-pulse", "fcitx5-im",
+               "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
+    "xfce":  ("Xfce4", "lightdm",
+              ["xfce4", "lightdm", "pipewire-pulse", "fcitx5-im",
+               "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
+}
+if choice not in MAP:
+    print("desktop: none — 保持无桌面路径（profile_config 不动）", file=sys.stderr)
+    sys.exit(0)
+
+name, greeter, add = MAP[choice]
+c["profile_config"] = {
+    "gfx_driver": GFX,
+    "greeter": greeter,
+    "profile": {"main": "Desktop", "details": [name]},
+}
+svc = [s for s in (c.get("services") or []) if isinstance(s, str)]
+for need in (greeter, "NetworkManager"):
+    if need not in svc:
+        svc.append(need)
+c["services"] = svc
+pk = [x for x in (c.get("packages") or []) if isinstance(x, str)]
+for need in add:
+    if need not in pk:
+        pk.append(need)
+c["packages"] = pk
+json.dump(c, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+print(f"desktop forced: {name} greeter={greeter} gfx_driver={GFX!r} services={svc} pkgs+={len(add)}", file=sys.stderr)
+PY
+
+cp "$CFG_TMP" "$OUT"
+# 封口：评审看的是这份，写盘读的也是这份；中间被改就拒装（见 validate.py 注释）
+python3 "$HERE/validate.py" --seal "$OUT" >/dev/null 2>&1 || die "cannot seal $OUT"
+cp "$HW" "${OUT%.json}.hw.json" 2>/dev/null || true
+say "配置已就绪：$OUT"
+say "下一步：向导写入 creds.json，然后 archinstall --config … --creds … --dry-run"

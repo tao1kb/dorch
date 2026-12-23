@@ -1,0 +1,93 @@
+name: ci
+
+# 评审意见里"没有 CI"这条是真的，这个文件就是补它。
+# 跑的都是本地能跑、不联网也能跑的那几条：
+#   1. tests/test_validate.py —— 计划校验的 25 条断言
+#   2. tests/test_gfx.py —— 显卡档位：只有整机纯 NVIDIA 才切
+#   3. tests/test_plan_packages.py —— 包注入按桌面路径分流（抠 plan.sh 原文跑）
+#   4. tests/test_prefer_disk_boot.sh —— 忘拔 U 盘：efibootmgr -c 新建条目那条分支
+#   5. 语法：payload/scripts 下的 shell 与 python
+#   6. 界面源码与跟车二进制的契约是否一致（scripts/verify-ui-source.sh）
+#
+# 不跑：真机安装、扫码、archinstall —— 那些要硬件和人工，见 docs/ACCEPTANCE-CHECKLIST.md。
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 第一版 CI 在这里翻车：runner 是裸 ubuntu，没有 freetype 开发头文件，
+      # 而 ui/lv_conf.h 开了 LV_USE_FREETYPE，lvgl 的 lv_freetype.c 一编译就找不到 ft2build.h。
+      # 这不是代码问题，是缺依赖，补上即可。
+      - name: 构建依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config libfreetype-dev
+
+      - name: 计划校验单测
+        run: python3 tests/test_validate.py
+
+      - name: 显卡档位 + 包注入（评审 O4/O5）
+        run: |
+          python3 tests/test_gfx.py
+          python3 tests/test_plan_packages.py
+
+      - name: 忘拔 U 盘：EFI 条目新建分支（评审 O3）
+        run: |
+          bash tests/test_prefer_disk_boot.sh
+          bash tests/test_bundle_contract.sh
+
+      - name: 界面日志白名单 + 镜像单一来源
+        run: |
+          bash tests/test_ui_filter.sh
+          bash tests/test_mirror_config.sh
+
+      - name: 语法（shell + python）
+        run: |
+          set -e
+          find payload scripts -type f -print0 | while IFS= read -r -d '' f; do
+            case "$(head -1 "$f")" in
+              '#!'*python*) python3 -m py_compile "$f" ;;
+              '#!'*sh*)     bash -n "$f" ;;
+            esac
+          done
+          python3 -m compileall -q payload scripts tests
+
+      - name: 界面源码与二进制契约一致
+        run: bash scripts/verify-ui-source.sh --strict
+
+      - name: 界面可从源码构建
+        run: |
+          set -e
+          # 跟车二进制是用 lvgl 6ec2c47ceed51dd8872a48dd935aecc70fa01ffe 编的（v9.3.0 之后的 master），
+          # 不是 tag v9.3.0 指的 c033a98，所以必须钉这个完整 SHA（缩写 SHA 拉不了）。
+          # 先试 git 按 SHA 取；取不到再用 codeload 下 tarball，两条路都是同一个 commit。
+          SHA=6ec2c47ceed51dd8872a48dd935aecc70fa01ffe
+          LV="$RUNNER_TEMP/lvgl"
+          git init -q "$LV"
+          git -C "$LV" remote add origin https://github.com/lvgl/lvgl.git
+          if git -C "$LV" fetch -q --depth 1 origin "$SHA" 2>/dev/null; then
+            git -C "$LV" checkout -q FETCH_HEAD
+            echo "lvgl 来源：git 按 SHA 浅取"
+          else
+            echo "lvgl 来源：codeload tarball"
+            curl -fsSL "https://codeload.github.com/lvgl/lvgl/tar.gz/$SHA" \
+              | tar xz --strip-components=1 -C "$LV"
+          fi
+          make -C ui LVGL_DIR="$LV" OUT="$RUNNER_TEMP/qorch-ui"
+
+          # 关键断言：刚编出来的这个二进制，行为契约必须和源码一致（比体积有意义）
+          UI_BIN="$RUNNER_TEMP/qorch-ui" bash scripts/verify-ui-source.sh --strict
+
+          # 体积只打印、不断言：同一套工具链下体积一致，换 gcc 就会变
+          # （runner 上 1055560，本地 gcc 16.2.1 是 1101552，差 4.2%，见 docs/BUILD-UI.md）。
+          # 卡体积等于卡编译器版本，那不是本仓要承诺的东西。
+          echo "新编 $(wc -c < "$RUNNER_TEMP/qorch-ui") 字节 / 跟车 $(wc -c < payload/ventoy/qorch-ui) 字节（仅记录，不判定）"

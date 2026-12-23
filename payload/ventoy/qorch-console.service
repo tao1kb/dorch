@@ -1,0 +1,31 @@
+[Unit]
+Description=qorch console wizard (tty1)
+# 与官方 live 的 root autologin 抢 tty1，必须让路
+Conflicts=getty@tty1.service
+# After= 只排序、不拉起：光写 After=dbus.service，dbus 照样不会起。
+# 必须 Wants=dbus.service，systemd 才会真的把它拉起来。
+# 这一步不能省：systemd.run 在 sysinit 阶段就 start 本服务，那时 dbus 还没起，
+# archinstall 调 timedatectl show 会 SysCallError 直接崩（盘上只留 512M ESP）。
+Wants=dbus.service
+Wants=network-online.target
+After=basic.target dbus.service network-online.target
+
+[Service]
+Type=simple
+Environment=TERM=linux
+Environment=LANG=C.UTF-8
+Environment=LC_MESSAGES=C.UTF-8
+ExecStartPre=/usr/local/lib/qorch/prepare-live.sh
+# 直接在 tty1 跑向导。不再起 X + xterm：graphic.sh 存在的唯一理由，是让字符
+# 界面有 256 色和中文；中文现在归 lvgl 那一层，字符界面只说英文。
+ExecStart=/usr/local/bin/qorch-wizard
+ExecStopPost=/bin/sh -c 'cp -f /run/qorch/wizard.log /run/ventoy/QORCH/wizard.log 2>/dev/null || true'
+StandardInput=tty
+StandardOutput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

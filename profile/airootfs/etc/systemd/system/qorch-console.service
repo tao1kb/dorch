@@ -1,0 +1,20 @@
+[Unit]
+Description=qorch console wizard on tty1
+After=network.target
+Conflicts=autovt@tty1.service getty@tty1.service
+Before=getty.target
+
+[Service]
+Type=idle
+ExecStart=/usr/local/bin/qorch-wizard
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=no
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
