@@ -1,13 +1,15 @@
 # qorch
 
-**一个把 Arch Linux 装进硬盘的安装器，装完能直接进桌面。**
+> 发布分支：[`tao1kb/dorch` → `qoder`](https://github.com/tao1kb/dorch/tree/qoder)。qorch 是从 dorch 派生的 Qoder CN 版本，保持独立 git 历史，不合并上游 `master` / `cbrch`。
+
+**一个把 Arch Linux 装进硬盘的安装器，装完能直接进中文桌面。**
 插上 U 盘，启动官方 Arch live，跟着向导点几下：模型负责写 `archinstall` 配置，脚本负责卡安全门禁，`archinstall` 负责真的装。
 
-不自建 ISO，不预置 rootfs —— **官方 live + Ventoy 外挂**。向导、探针、CLI 运行环境都住在 U 盘上，开机由 `systemd.run` 注入。这样做的好处很实在：Arch 上游怎么变，这里都不用跟。
+不自建 ISO，不预置 rootfs —— **官方 live + Ventoy 外挂**。向导、探针与启动脚本都住在 U 盘上，开机由 `systemd.run` 注入；qoderclicn 运行时不在盘里，登录阶段现场下载到内存盘并校验。这样做的好处很实在：Arch 上游怎么变，这里都不用跟。
 
 **界面是 lvgl 画的，不是终端里的选择题。** 进门 `ui_start()` 就 `chvt 9` 起 lvgl，之后每个提问、每张确认页都画在 tty9 上；tty1 的字符输出只当日志，tty2 留一个 root shell 兜底。lvgl 真起不来时向导会退回控制台，并在日志里写 `lvgl front end failed to start` —— 这种降级会留痕，不会假装界面在。2026-12-22 首轮真装的首屏与登录页截图在证据轮次 `2026-12-22-kde-01/shots/`（见文末「证据在哪」）。
 
-> **这一页的读法。** 本页由豆包整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-23（qoderclicn 引擎 + Xfce4 QEMU 安装/目标盘重启 + 确认页摘要 / qodercn 复用）。
+> **这一页的读法。** 本页由 qorch 项目整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-23（qoderclicn 引擎 + Xfce4 QEMU 安装/目标盘重启 + 确认页摘要 / qodercn 复用与默认中文）。
 > 全页只用三种记号，看到就知道深浅：
 >
 > | 记号 | 意思 |
@@ -145,28 +147,29 @@ archinstall --config archinstall.json --creds creds.json
 
 先摆验过的，再摆没验的，最后摆验过但有边界的。✅ 后面都写出处；写不出出处的，不算。
 
-### 一、安装链路：验过的
+### 一、安装链路：qoderclicn 版本验过的
 
 | 环节 | 状态 |
 | --- | --- |
-| 官方 live + Ventoy 冷启动 | ✅ 起得来，tty9 出 lvgl 向导界面（tty1 只收日志） |
-| 扫码登录 | ✅ QEMU 里真扫过 |
+| 官方 live + Ventoy 外挂启动 | ✅ QEMU 等价启动：tty9 出 lvgl 向导界面，tty1 只收日志（真机 Ventoy 冷启动仍 ⬜） |
+| 扫码登录 | ✅ QEMU 里人工真扫 qoderclicn 的 device flow |
 | 硬件探针 | ✅ 只读，出 JSON |
-| 模型 → archinstall 配置 | ✅ 真模型直出，没有中间翻译层 |
-| `archinstall` 真装 | ✅ 1355 行日志，`Installation completed without any errors`，约 360s |
-| 冷启动进目标系统 | ✅ 测试机用 `arch` / `doubao123` 登录成功（一次性测试凭据，不是默认密码），内核 `7.3.9-arch1-1` |
-| 目标系统里 CLI 可执行 | ✅ `doubao --version` → `doubao 2.48.2`，`$ORIGIN` 布局完整 |
-| 首启扫码 → 链路验证 | ✅ 扫完 `auth status` 报出用户 ID（号码不在此贴），`doubao -p "…"` 返回 `OK` |
+| 模型 → archinstall 配置 | ✅ qoderclicn 1.2.4 直出，没有中间翻译层；校验门禁全 PASS、dry-run 通过 |
+| `archinstall` 真装 | ✅ 2026-12-23 QEMU 写入 `/dev/vdb`：`Installation completed without any errors`、`seal=ok` |
+| 冷启动进目标系统 | ✅ 只接 OVMF + 目标盘（不带 `-kernel` / ISO / Ventoy 数据盘）冷启动，截图确认进入 Xfce4 中文桌面；另有 dorch 时期 KDE 真装记录 |
+| 目标系统里 CLI 可执行 | ✅ `/opt/qoder-cli/qoderclicn` 与 live sha256 一致（`421e0b87…`），`--version` 报 1.2.4 |
+| 目标系统免二次扫码 | ✅ `qodercn status --output json` 返回 `logged_in:true`（`auth_source=local`、`login_method=browser`） |
+| 目标系统 Web / 手机入口 | ⚠️ `qodercn-web`、桌面入口与 `remote-control` 调用已接好；实际配对与远程执行仍 ⬜ |
 
 ### 二、桌面与中文：KDE / Xfce4 安装链路已验，其余两条没跑过
 
 | 项 | 状态 |
 | --- | --- |
-| 安装期桌面四选一 · KDE 路径 | ✅ 实装：`archinstall.json` 里 `greeter=sddm`、`profile={"main":"Desktop","details":["KDE Plasma"]}`（强制覆盖模型输出） |
+| 安装期桌面四选一 · KDE 路径（dorch 时期） | ✅ 实装：`archinstall.json` 里 `greeter=sddm`、`profile={"main":"Desktop","details":["KDE Plasma"]}`（强制覆盖模型输出） |
 | ↳ Xfce4（QEMU live 完整安装 + 目标盘重启） | ✅ 2026-12-23 真装走通：`archinstall` 完成、`seal=ok`，目标盘 Xfce4/lightdm/`zh_CN.UTF-8` 与 `qoderclicn 1.2.4`、machine 记录齐全，桌面路径跳过 lvgl 首启单元；随后只接 OVMF + 目标盘冷启动（不带 `-kernel`/ISO/Ventoy 数据盘），截图确认直接进 Xfce4 中文桌面（目标盘为本次安装产物） |
 | ↳ GNOME /「保持命令行」 | ⬜ 代码写了，尚未完整安装复验 |
-| 目标机首启进图形登录页 | ✅ 冷启动直接到 `sddm` 中文页「选择用户并输入密码」，不再是 tty9 lvgl |
-| 桌面中文 | ✅ Kicker 全中文（常用应用程序 / 全部应用程序 / 帮助 / 工具 / 开发 / 系统 / 影音 / 常用位置 / 睡眠 / 重启 / 关机 / 会话）。`/etc/locale.conf` 只写 `LANG=zh_CN.UTF-8` —— 多写一行 `LC_MESSAGES=C.UTF-8` 就会把 gettext 优先级顶掉，这是本次踩实的根因 |
+| 目标机首启进图形登录页 | ✅ KDE 冷启动直接到 `sddm` 中文页「选择用户并输入密码」；Xfce4 目标盘冷启动直接进 `lightdm` + Xfce4 中文桌面，不再是 tty9 lvgl |
+| 桌面中文 | ✅ KDE 的 Kicker 菜单全中文（常用应用程序 / 全部应用程序 / 帮助 / 工具 / 开发 / 系统 / 影音 / 常用位置 / 睡眠 / 重启 / 关机 / 会话）。`/etc/locale.conf` 只写 `LANG=zh_CN.UTF-8` —— 多写一行 `LC_MESSAGES=C.UTF-8` 就会把 gettext 优先级顶掉，这是本次踩实的根因 |
 | 中文输入法 | ✅ fcitx5 + 拼音：键入 `nihao` 出候选「你好 / 你毫 / 你号 / 你耗」 |
 | 目标机启用的单元 | ✅ `multi-user.target.wants` 只有 `NetworkManager.service` 与 `remote-fs.target`，**没有** lvgl / firstboot 登录单元 |
 | 无桌面路径的 lvgl 登录页 | ✅ tty9 常驻，中文零方块（`freetype2` + `wqy-microhei` + 1.09MB 二进制）。**只管「保持命令行」的机器**，桌面路径不启用 |
@@ -183,7 +186,7 @@ archinstall --config archinstall.json --creds creds.json
 | 项 | 状态 |
 | --- | --- |
 | 配置封口复核（seal）· 机制往返 | ✅ 键序/缩进无关、改内容拒装、缺侧车 fail-closed；2026-12-21 修掉封口顺序 bug（包注入移到 `plan.sh` 封口之前，封口为最后一步），`tests/test_validate.py` **25/25**（含注入 → 封口 → 复核 PASS，封口后改包 → FAIL） |
-| ↳ 向导真装时的自动复核 | ✅ 2026-12-22 真装跑通：目标机 `/var/lib/doubao/machine/seal-verify.txt` 首行 `seal=ok 2026-12-22T08:21:45+00:00`（证据轮次 `2026-12-22-kde-01`，见文末「证据在哪」） |
+| 向导真装时的自动复核（KDE / dorch 时期） | ✅ 2026-12-22 真装跑通：目标机 `/var/lib/doubao/machine/seal-verify.txt` 首行 `seal=ok`（证据轮次 `2026-12-22-kde-01`）；qorch Xfce4 2026-12-23 复验 `seal=ok`（`/var/lib/qorch/machine/`） |
 | 忘拔 U 盘仍回 live | ✅ 2026-12-22 真装后介质仍在场冷启动：固件 `BdsDxe: loading Boot0002 "Linux Boot Manager" from HD(1,GPT,…)/\EFI\systemd\systemd-bootx64.efi`，直接进硬盘的 KDE，不回安装器；拔盘再开一次（`BootNext` 已被消费）仍进系统。⚠️ 本轮走的是「固件里已有条目 → 只写 `BootNext`/`BootOrder`」分支，**新建 `qorch` 条目那条分支未覆盖**（证据同上目录 `shots/05`、`shots/06`、`shots/07`、`files/efibootmgr-before-coldboot.txt`） |
 | btrfs 子卷布局 | ✅ 基线 = archinstall 默认 5 子卷（`@ @home @log @pkg @snapshots`，根落 `@`，`subvolid=256`）。单根是后置项，不再按单根推进；`"btrfs": []` 并不等于单根 |
 | 中文渲染前置断言 | ✅ `tests/zh-verify.sh` 只读检查字体/freetype/UI 单元/locale（临时根自检 PASS/FAIL 两路都过） |
@@ -229,7 +232,7 @@ archinstall --config archinstall.json --creds creds.json
 
 凭据只落本地：live 的 `/run/qoder-cn`（tmpfs，0700）与目标用户 `/home/arch/.qoder-cn`（0700、go-rwx，仅由安装收尾从 live 复制），不写镜像、不进仓库、不写 Ventoy 盘。
 
-## 已经结的案：凭证继承为什么不做
+## 历史结案：豆包 CLI 的凭证继承为什么不做（qoderclicn 例外见上）
 
 早先试过把 live 里扫码登录的 `doubao-cli-pc-login/` 整目录搬进目标机（复制 + `chmod 700/600` + `chown 1000:1000` + 家目录软链）。文件确实到位了，但目标系统里 `doubao auth status` 读不出来：root 报 `auth_unavailable: 无法访问用于保存设备身份的安全存储`，uid 1000 下两次超时、零输出。
 
@@ -245,7 +248,7 @@ archinstall --config archinstall.json --creds creds.json
 
 二进制里的直接证据：`/etc/machine-id`、`[PcUuid] Linux board serial and machine-id unavailable`、`OSCrypt did not initialize a backend.`、`Selected backend for OSCrypt: `、`KWALLET5/6`、`[DeviceService] registration failed, stage=2 device_error=5`。命令行首启没有图形会话 → 没有 D-Bus Session Bus → Secret Service 起不来；换机后 machine-id 又变了 → 设备身份服务端不认 → 登录态判废。所以"绑了 live 的 machine-id 还是超时"，是两道关卡叠在一起。
 
-**结论：设备绑定是设计使然，硬继承等于绕服务端风控（违背合规第 5 条），不做。** 安装器只搬 CLI 运行时（省 244M 重下载），登录态首启现扫一次码。代码里对应的凭证复制段、`stage_credentials` 交互已删除；`firstboot-login` 的 `signed_in()` 仍按退出码判登录（有 HOME 没凭据时 rc=4），保证已登录的人不会被反复要求扫码。
+**结论：设备绑定是设计使然，硬继承等于绕服务端风控（违背合规第 5 条），不做。** 安装器只搬 CLI 运行时（省 244M 重下载），登录态首启现扫一次码。代码里对应的凭证复制段、`stage_credentials` 交互已删除；`firstboot-login` 的 `signed_in()` 仍按退出码判登录（有 HOME 没凭据时 rc=4），保证已登录的人不会被反复要求扫码。这是豆包时期的结论；qoderclicn 的登录配置复用机制与验证记录见 `docs/ENGINES.md`。
 
 ## 踩过的坑
 
@@ -267,13 +270,13 @@ archinstall --config archinstall.json --creds creds.json
 ## 合规与边界
 
 1. **依赖中立**：只用 Arch 官方仓库的包，不引 AUR、不加第三方源；`archinstall` 是引擎，本项目不 fork、不 patch 它。系统里装什么，由官方仓库的包名决定。
-2. **第三方二进制不进仓库**：CLI 运行时（`runtime/app/`，二进制 + 私有 `.so`）由你自备，已在 `.gitignore` 里；仓库只放我们自己写的脚本、探针和界面代码。
+2. **第三方二进制不进仓库**：qoderclicn 运行时不内置进盘，安装/登录阶段现场从官方地址下载并校验 sha256；仓库只放我们自己的脚本、探针和界面代码。
 3. **隐私 / 凭据**：仓库与镜像不预置任何 token 或凭据。qoderclicn 登录 token 只落 live 的 tmpfs `/run/qoder-cn` 与目标用户家目录 `/home/arch/.qoder-cn`（0700、go-rwx，仅在你亲手扫码登录后由安装收尾复制，复制过程不打印、不写日志、不写 Ventoy 盘），不进镜像、不进仓库。登录与模型请求由**你自备的 CLI** 直接与对应服务商通信，条款与隐私政策由你和该服务商之间的约定决定，本项目不代为承诺、不代持凭据。
 4. **数据丢失免责**：安装是整盘擦除（`wipe=true`）。写盘前必须过 schema 白名单、屏幕上的确认页、`archinstall --dry-run`，以及配置封口复核（`.sha256`，评审后配置被改即拒装）。这几道门不提供"跳过"。盘上原有数据请自行备份，本项目不承担数据丢失责任。
 5. **不绕认证 / 风控**：登录一律走 CLI 自己的扫码流程，不伪造二维码、不代持 token、不重放会话、不自动代替用户做账号操作。跳过登录的后果只有一个：装完系统，你自备的 CLI 用不了。
 6. **商标 / 第三方名称声明**：qorch 不是 Arch Linux 官方项目，未获 Arch Linux 项目背书；本项目与任何第三方 CLI / App 的提供方也无隶属、赞助或背书关系。"Arch Linux" 及各第三方产品名是各自所有者的商标，这里只作事实描述。UI 口径与之一致：登录页标题是"登录您的 CLI 账号"，App 只写"使用对应手机 App 扫码"，并在同一屏用小字注明"第三方名称 / App 仅用于说明兼容性，本项目与相关公司无隶属、赞助或背书关系"。对外文案不把第三方品牌当作操作主体。
 
-内部路径（`/usr/local/lib/qorch/`、`/run/qorch/`）与对外名称统一为 **qorch**；CLI 命令名（`doubao`）是第三方二进制的固有名称，保留原样；目标机与 live 各建一条 `qorch → doubao` 软链，敲 `qorch` 就行。对外可见的项目名、hostname、ISO 名与 UI 文案都是 **qorch**。
+内部路径（`/usr/local/lib/qorch/`、`/run/qorch/`）与对外名称统一为 **qorch**；目标系统的 CLI 命令为 `qoderclicn`，并提供 `qodercn` / `qorch-cli` 别名与 `qodercn-web` 入口。对外可见的项目名、hostname 与 UI 文案都是 **qorch**。
 
 ## 明确不做
 
@@ -315,6 +318,10 @@ qorch/
 
 ## 证据在哪
 
+- [`docs/RELEASE-NOTES-2026-12-23-qoder.md`](docs/RELEASE-NOTES-2026-12-23-qoder.md) —— 本次 `qoder` 分支发布说明
+- [`docs/ENGINES.md`](docs/ENGINES.md) —— qoderclicn 1.2.4 引擎落地、登录复用与中文默认
+- [`docs/QORCH-PROBE.md`](docs/QORCH-PROBE.md) —— qoderclicn 1.2.4 探针报告
+- [`docs/QORCH-FORK.md`](docs/QORCH-FORK.md) —— 与 dorch 的派生关系、命名映射及验证状态
 - [`docs/audit-2026-12-19.md`](docs/audit-2026-12-19.md) —— 这一版为什么推倒重来
 - [`docs/ACCEPTANCE-CHECKLIST.md`](docs/ACCEPTANCE-CHECKLIST.md) —— 照着跑就能验收的清单，每轮真装复制一份填
 - [`docs/live-pitfalls.md`](docs/live-pitfalls.md) —— 踩过的坑，按编号
@@ -328,5 +335,5 @@ qorch/
 
 ---
 
-<sub>本页由**豆包**（Doubao）整理：先说结论、再说理由，每条 ✅ 后面跟证据路径，验不过就写 ⬜。
+<sub>本页由 qorch 项目整理：先说结论、再说理由，每条 ✅ 后面跟证据路径，验不过就写 ⬜。
 事实以仓库日志、`docs/` 与上面那些证据目录为准；有哪一条和你的实际体验对不上，以你的体验为准，开个 issue 让我改。作者负责点头。</sub>
