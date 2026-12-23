@@ -1,0 +1,1494 @@
+#!/usr/bin/env bash
+# dorch · console installer wizard (tty1)
+#
+# Plain English text on the plain kernel console. No framebuffer renderer,
+# no dialog boxes, nothing to install: a VT is the whole UI.
+# archinstall is the engine behind it -- its output goes to the log, never to
+# the screen, so the user only ever sees this conversation.
+set -uo pipefail
+# systemd service 不给 HOME；doubao CLI 靠它找凭据目录，缺了行为不可预期
+: "${HOME:=/root}"; export HOME
+# 双语契约：TTY/日志一律英文。C.UTF-8 保留 UTF-8 语义（中文路径不炸），
+# 但 gettext/systemd 消息走英文。第三方 CLI 无视 locale，它的中文只进日志。
+export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
+
+# UI 组件：进度条、底栏遥测、配色（docs/brand.md）。缺失时全部降级为无操作。
+. /usr/local/lib/dorch/ui.sh 2>/dev/null || true
+
+# /run/dorch 是 live 里的运行目录；单测要把整段逻辑搬到临时目录里跑，
+# 才留这个覆盖口（tests/test_prefer_disk_boot.sh）。
+RUN=${DORCH_RUN_DIR:-/run/dorch}
+# CLI 的凭据和运行时都在 live 自己的 HOME 里（login.sh 用 /run/doubao 登录），
+# 向导默认 HOME=/root 就会查不到登录态，明明扫过码还当没登录，反复拉二维码——
+# 用户看到的正是"扫完了页面卡住"。所有 CLI 调用统一走这个包装。
+cli() {
+  HOME=/run/doubao XDG_DATA_HOME=/run/doubao/.local/share \
+  XDG_CONFIG_HOME=/run/doubao/.config XDG_CACHE_HOME=/run/doubao/.cache \
+  doubao "$@"
+}
+# 注意：timeout 只能执行外部命令，`timeout 10 cli ...` 会直接 rc=127
+# （实测把登录态判成"没登录"，于是明明扫过码还在拉二维码）。超时写在里面。
+cli_auth_status() {
+  HOME=/run/doubao XDG_DATA_HOME=/run/doubao/.local/share \
+  XDG_CONFIG_HOME=/run/doubao/.config XDG_CACHE_HOME=/run/doubao/.cache \
+  timeout 10 doubao auth status 2>&1
+}
+LOG=$RUN/wizard.log
+# set -u 撞到未定义变量时 bash 直接 status=1 退出，屏幕停在上一步、日志一个字不写——
+# 这轮 bundle 段就是 "$USERH" 先用了后定义，装完静默断在 12/13，看起来像卡死。
+# 加一条 ERR 钩子：任何一步非零退出，都留一行可核对的"哪一行、什么码"，不再无声。
+trap 'rc=$?; printf "[%s] ABORT line %s rc=%s\n" "$(date +%H:%M:%S)" "$LINENO" "$rc" >>"$LOG" 2>/dev/null || true' ERR
+UI_FROM=0   # 本屏瀑布流的日志起点（字节偏移），由 ui_stream_clear 记下
+mkdir -p "$RUN"
+
+STEP=0
+TOTAL=13
+# 用户在 stage_desktop 里选的桌面（kde|gnome|xfce|none）。plan.sh 读 $RUN/desktop.choice，
+# 这里留一份给 stage_bundle / 结束界面判断走哪条路。
+DESKTOP_CHOICE=none
+DESKTOP_NAME=none
+
+say()  { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+st()   { command -v dorch-status >/dev/null 2>&1 && dorch-status "$@" || true; }
+
+# 安装盘自己不是"目标盘"：它上面跑着这个系统，写它等于当场自杀。
+# 找法：介质挂载点（/run/ventoy、archiso 的 bootmnt）所在分区的父盘。
+live_disk() {
+  local m src pk
+  for m in /run/ventoy /run/archiso/bootmnt /run/miso/bootmnt; do
+    src=$(findmnt -no SOURCE -T "$m" 2>/dev/null | head -1) || continue
+    case "$src" in /dev/*) ;; *) continue ;; esac
+    pk=$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)
+    if [ -z "$pk" ]; then
+      # 整盘直接挂上来（本机 ventoy-data.img 就是 /dev/vda 整盘挂 /run/ventoy）
+      pk=$(basename "$src")
+    fi
+    [ -n "$pk" ] && { printf '%s\n' "$pk"; return 0; }
+  done
+  return 1
+}
+rule() { printf '  ------------------------------------------------------------\n'; }
+# 每步清屏重绘：向导永远只占一屏，不溢出、不需要滚动。
+# 顶部保留最近 5 步的结论，长输出（硬件明细、计划）也就不再顶掉历史。
+DONE=()
+add_done() { DONE+=("$1"); while [ ${#DONE[@]} -gt 5 ]; do DONE=("${DONE[@]:1}"); done; }
+_header() {
+  printf '\033[2J\033[H'
+  printf '  %sdorch%s   live installer\n' "$UI_INK" "$UI_Z"
+  printf '  ------------------------------------------------------------\n'
+  local l
+  for l in "${DONE[@]}"; do printf '  %s%s%s\n' "$UI_MUTE" "$l" "$UI_Z"; done
+  [ ${#DONE[@]} -gt 0 ] && printf '\n'
+}
+step() {
+  STEP=$((STEP + 1))
+  _header
+  command -v sb_tick >/dev/null 2>&1 && sb_tick
+  printf '  [%02d/%02d] %s\n' "$STEP" "$TOTAL" "$1"
+  rule
+}
+info() { printf '          %s\n' "$1"; }
+ok()   { printf '          + %s\n' "$1"; add_done "+ $1"; }
+warn() { printf '          ! %s\n' "$1"; }
+bad()  { printf '          x %s\n' "$1"; }
+blank(){ printf '\n'; }
+
+# ---- bundle 契约：必需产物 vs 可选增强 -------------------------------------
+# stage_bundle 里过去一律 `|| true`：欢迎页、fcitx 小文件这类"可选增强"吞错没问题，
+# 但 probe.sh / doubao 壳 / systemd unit / locale.conf 这些**必需产物**吞错之后，
+# 界面照样打 "ready to reboot"，目标机起来是空的——正是 README 列的那类老坑。
+# 现在必需项走 need_*：当场 warn 上屏、追加进 last-error.txt、把 BUNDLE_OK 置 0，
+# 结尾不再自称"装好了"。可选增强保持 `|| true`，不刷屏。
+BUNDLE_OK=1
+BUNDLE_MISSING=()
+need_fail() {   # need_fail <产物名> <证据/原因>
+  BUNDLE_OK=0
+  BUNDLE_MISSING+=("$1")
+  printf '          ! missing %s: %s\n' "$1" "$2"
+  printf '[%s] bundle-missing %s %s\n' "$(date +%H:%M:%S)" "$1" "$2" \
+    >> "$RUN/last-error.txt" 2>/dev/null || true
+}
+need_file() {   # 必需产物落地后立刻核对，别等收尾才发现是空的
+  [ -e "$2" ] || need_fail "$1" "$2"
+}
+need_run() {    # 一条必需动作：失败 = 产物没落地
+  local what=$1; shift
+  "$@" 2>>"$LOG" || need_fail "$what" "$*"
+}
+
+# ask "question" opt1 opt2 ... -> prints the number the user picked
+ask() {
+  local q=$1; shift
+  local opts=("$@") i=1 a
+  # everything the user should SEE goes to stderr: the caller captures stdout
+  # ($(askv ...)), so anything printed there is swallowed and the user gets a
+  # blank prompt while the function returns a paragraph instead of a number.
+  printf '\n' >&2
+  for a in "${opts[@]}"; do
+    printf '            %d) %s\n' "$i" "$a" >&2
+    i=$((i + 1))
+  done
+  # A previous stage, or a Ctrl-C'ed run, can leave the tty in raw mode. In raw
+  # mode read returns "1\r" instead of "1", the digit check fails and the user
+  # sees "bad answer" after typing a perfectly good number.
+  stty sane icanon echo icrnl 2>/dev/null || true
+  while :; do
+    command -v sb_tick >/dev/null 2>&1 && sb_tick
+    printf '          > ' >&2
+    read -r a || return 1
+    # 有些终端（以及 QEMU 的 sendkey）把回车发成 \r，read -r 会原样保留，
+    # 于是 "1\r" 过不了纯数字校验，看起来就像"输入正确但被判错"。
+    a=${a//[$'\r\t ']/}
+    case "$a" in
+      ''|*[!0-9]*) continue ;;
+      *) [ "$a" -ge 1 ] && [ "$a" -lt "$i" ] && { ASK_ANSWER=$a; printf '%s' "$a" > "$RUN/choice.answer"; return 0; } ;;
+    esac
+  done
+}
+
+# 选择值走文件回传：stdout 里可能混着遥测条、告警、任何东西，
+# 用 $(askv ...) 捕获就会得到 "ESC[39;1H...1"，校验直接判错。
+askv() {
+  # ask() is allowed to scribble on stdout -- sb_tick draws the telemetry line
+  # and does not always honour its own >&2 discipline. Everything ask prints is
+  # thrown away here; the decision travels only in ASK_ANSWER.
+  ask "$@" >/dev/null || return 1
+  printf '%s' "${ASK_ANSWER:-}"
+}
+
+die() {
+  st failed 0 "$(printf %s "$1" | head -1)"
+  blank
+  printf '  STOPPED: %s\n' "$1"
+  printf '  full log: %s\n' "$LOG"
+  printf '  Ctrl+Alt+F2 gives you a root shell on tty2.\n'
+  # 屏幕上不能留"按 Enter 离开"的死胡同：只要有界面就画一屏结束页，
+  # 给两个按钮，用户不用回到命令行。
+  if pgrep -x dorch-ui >/dev/null 2>&1; then
+    local a
+    a=$(ui_list "停下了" "$(printf %s "$1" | cut -c1-100)" "重启，再来一次" "关机") || a=2
+    printf '  user picked %s at the stop page\n' "$a" >>"$LOG"
+    [ "$a" = 1 ] && { sync; reboot; }
+    poweroff
+  fi
+  exit 1
+}
+
+# ---------------------------------------------------------------- mirrors
+# 一条镜像等于没有镜像：上一轮 live 的 mirrorlist 只有 aliyun，它缺 mesa 的
+# .sig（404），pacstrap 整笔回滚，屏幕上只剩 NOT INSTALLED。补两条备源，
+# pacman 会自己往后试；顺手刷一次数据库，免得旧包版本号对不上又 404。
+ensure_mirrors() {
+  local f=/etc/pacman.d/mirrorlist n
+  n=$(grep -c '^Server' "$f" 2>/dev/null || echo 0)
+  if [ "$n" -lt 3 ]; then
+    local m
+    for m in 'https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch' \
+             'https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch' \
+             'https://geo.mirror.pkgbuild.com/$repo/os/$arch'; do
+      grep -q "$m" "$f" 2>/dev/null || printf 'Server = %s\n' "$m" >>"$f"
+    done
+    info "mirrorlist widened to $(grep -c '^Server' "$f") servers"
+  fi
+  timeout 120 pacman -Syy --noconfirm >/dev/null 2>&1 || warn "pacman -Syy did not finish; going on"
+}
+
+# ---------------------------------------------------------------- LVGL 桥
+# 用户不该看到命令行。所有要"问"的东西都画到 tty9 的 LVGL 上，答案回传文件；
+# tty1 的字符输出只当日志。UI 进程全程活着（独立 unit），不随某个 stage 起停。
+# 界面必须"永远在场"：它不是 systemd 管的（live 的 /etc 是 tmpfs，
+# 单元文件活不过重启），所以自带一个守护循环——崩了 1 秒后自己回来。
+ui_start() {
+  pgrep -x dorch-ui >/dev/null 2>&1 && { chvt 9 2>/dev/null || true; return 0; }
+  pgrep -f "dorch-ui-supervise" >/dev/null 2>&1 && { chvt 9 2>/dev/null || true; return 0; }
+  chvt 9 2>/dev/null || true
+  sleep 0.4
+  setsid bash -c 'exec -a dorch-ui-supervise bash -c "while :; do dorch-ui >>\"$0\" 2>&1; sleep 1; done" "$1"' _ "$RUN/ui.log" >>"$RUN/ui.log" 2>&1 </dev/null &
+  sleep 1
+  pgrep -x dorch-ui >/dev/null 2>&1
+}
+
+ui_step_label() { printf '%02d / %02d' "${STEP:-1}" "${TOTAL:-10}"; }
+
+ui_set() {  # title sub [step]
+  printf '%s' "$1" > "$RUN/ui-title"
+  printf '%s' "$2" > "$RUN/ui-sub"
+  printf '%s' "${3:-$(ui_step_label)}" > "$RUN/ui-step"
+}
+
+WAIT_TIMEOUT=0
+ui_wait_answer() {  # 文件 [秒]
+  local f=$1 t=${2:-600} i=0 born=0 age
+  [ -f "$RUN/ui-born" ] && born=$(cat "$RUN/ui-born" 2>/dev/null || echo 0)
+  while :; do
+    if [ -s "$f" ]; then
+      # 页面刚出现就被"按"了：这不是人按的。QEMU 的绝对坐标平板、串口残留的
+      # 回车都会在换页瞬间补一次输入（实测 choice.answer 在页面出现 3 秒内就
+      # 有值，向导自己跳过了"开始之前"）。1.5 秒内的答案不认。
+      age=$(( $(date +%s) - ${born:-0} ))
+      if [ "${born:-0}" -gt 0 ] && [ "$age" -lt 2 ]; then
+        sleep 0.5; i=$((i + 1)); continue
+      fi
+      head -1 "$f"; return 0
+    fi
+    [ "$i" -ge $((t * 2)) ] && { WAIT_TIMEOUT=1; return 1; }
+    sleep 0.5; i=$((i + 1))
+  done
+}
+
+# 人没点和界面挂了是两件事，不能都说成"lvgl 前端没响应"。
+no_answer() {
+  if [ "${WAIT_TIMEOUT:-0}" = 1 ]; then
+    die "等了 $(( ${1:-1800} / 60 )) 分钟没有选择，已停下（不是界面故障）。"
+  fi
+  die "no answer from the lvgl front end."
+}
+
+ui_check() {  # 行... -> 写在列表选项上方的"事前确认"清单
+  : > "$RUN/ui-check"
+  local l
+  for l in "$@"; do printf '%s\n' "$l" >> "$RUN/ui-check"; done
+}
+
+ui_list() {
+  rm -f "$RUN/ui-answer"   # 上一轮残留的答案不许替用户点  # title sub opt...  -> 打印序号（1 起）
+  local title=$1 sub=$2; shift 2
+  # 清单只有"开始之前/腾空间建议"两处要，别的页不该看见上一页那四行。
+  # 它们都是 ui_check 之后立刻 ui_list，所以 >2 秒还留着就是残留。
+  if [ -f "$RUN/ui-check" ] && [ $(( $(date +%s) - $(stat -c %Y "$RUN/ui-check" 2>/dev/null || echo 0) )) -gt 2 ]; then
+    rm -f "$RUN/ui-check"
+  fi
+  ui_set "$title" "$sub"
+  : > "$RUN/ui-opts"
+  local o
+  for o in "$@"; do printf '%s\n' "$o" >> "$RUN/ui-opts"; done
+  rm -f "$RUN/choice.answer"
+  date +%s > "$RUN/ui-born" 2>/dev/null || true
+  printf 'list' > "$RUN/ui-page"
+  WAIT_TIMEOUT=0
+  ui_wait_answer "$RUN/choice.answer" 1800
+}
+
+ui_pct() {  # pct [line] -- 只写文件，不重建页面（重建会闪）
+  printf '%s' "${1:-0}" > "$RUN/ui-pct"
+  printf '%s' "${2:-}" > "$RUN/ui-line"
+}
+
+# 瀑布流只放"正在干什么"的事：npm 装包、doubao login、二维码这些是 CLI 自己的
+# 家务事，用户看不懂也不需要看（他要看的是系统包在装什么）。这里统一滤掉。
+ui_stream_filter() {
+  tr '\r' '\n' \
+  | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
+  | grep -viE 'doubao(-cli)?(@| |$)|npm (i|install|view|warn|notice)|registry\.|added [0-9]+ package|login_required|用户 ID|设备 ID|QR_IMAGE|qr#[0-9]+|qrcode\.png|sig=|Script (started|done)|^\s*$' \
+  | grep -avE '\[[#=<>.-]{4,}\]|Total \( *[0-9]+/[0-9]+\)|^downloading |[0-9.]+ (MiB|KiB|GiB|B) +[0-9.]+ (MiB|KiB|GiB|B)/s'
+}
+
+ui_stream() {  # 瀑布流只放"这一屏"在干什么的稳定行
+  # 四次实测踩出来的，按踩的顺序：
+  #   1. 安装阶段日志 99% 是 pacman 进度条（`[####----] 45%`）。不过滤，
+  #      每 0.5 秒就是把 14 行换成 14 行碎片 —— "瀑布流总被打断"。
+  #   2. `> file` 先截断再写，界面 120ms 轮询撞上就整块空白再回来。改成临时文件 + mv。
+  #   3. 滤完可能为空，空就保留上一屏，别写空文件把面板刷没了。
+  #   4. 只从本屏的日志起点往后取（UI_FROM）。否则 tail 的是整个日志的最后 14 行：
+  #      起草方案这一屏自己还没吐字的时候，屏幕上是登录/装包的尾巴 ——
+  #      "标题说在写方案、内容在讲下载"。清屏也没用，3 秒后又被旧行填回来。
+  local tmp="$RUN/.ui-stream.$$" out
+  [ "${UI_FROM:-0}" -gt 0 ] || return 0
+  out=$(tail -c "+$((UI_FROM + 1))" "$LOG" 2>/dev/null | ui_stream_filter | tail -n 14)
+  [ -n "$out" ] || return 0
+  [ "$out" = "$(cat "$RUN/ui-stream" 2>/dev/null)" ] && return 0
+  printf '%s\n' "$out" > "$tmp" 2>/dev/null && mv -f "$tmp" "$RUN/ui-stream" 2>/dev/null || rm -f "$tmp"
+  return 0
+}
+
+ui_stream_clear() {  # 换页 = 清屏 + 记下本屏的日志起点
+  local tmp="$RUN/.ui-stream.$$"
+  : > "$tmp" 2>/dev/null && mv -f "$tmp" "$RUN/ui-stream" 2>/dev/null || rm -f "$tmp" 2>/dev/null
+  UI_FROM=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+  [ "${UI_FROM:-0}" -ge 0 ] 2>/dev/null || UI_FROM=0
+  return 0
+}
+
+ui_prog() {  # title sub pct [line]
+  ui_set "$1" "$2"
+  printf '%s' "${3:-0}" > "$RUN/ui-pct"
+  printf '%s' "${4:-}" > "$RUN/ui-line"
+  printf 'prog' > "$RUN/ui-page"
+  # 新标题 + 旧信息流 = 文案对不上（用户原话）。换页的同时清掉上一阶段的行。
+  ui_stream_clear
+}
+
+ui_pass() {  # title sub -> 打印输入的文本
+  ui_set "$1" "$2"
+  rm -f "$RUN/ui-answer"
+  printf 'pass' > "$RUN/ui-page"
+  ui_wait_answer "$RUN/ui-answer" 1800
+}
+
+# ---------------------------------------------------------------- 0. entry
+# 只做一件事：钉住"用哪家 CLI"这个事实。
+# 曾经这里是一屏五选一（doubao/codebuddy/qoder/mcode/dsh），用户否掉了：
+# 一台机器一个 CLI 就够，多一个选择只是多一次误按和一块要维护的界面。
+stage_entry() {
+  step "Entry"
+  ENTRY=doubao
+  # 这里是全程唯一一次"把屏幕交出去"：从那以后 UI 一直占着 tty9，
+  # 后面每个 stage 只是换页，用户的视野里不再出现命令行。
+  if ui_start; then
+    info "entry: doubao (single CLI); lvgl front end up"
+  else
+    warn "lvgl front end failed to start; console stays visible"
+  fi
+}
+
+# ---------------------------------------------------------------- 1. network
+# 有路由不算通，能取到包才算通：两个源各试一次，都失败就是没网。
+online() {
+  ip route get 1.1.1.1 >/dev/null 2>&1 || return 1
+  curl -fsS --max-time 5 -o /dev/null https://archlinux.org 2>/dev/null && return 0
+  curl -fsS --max-time 5 -o /dev/null https://mirrors.tuna.tsinghua.edu.cn 2>/dev/null && return 0
+  return 1
+}
+
+stage_network() {
+  step "Network"
+  say "probing network"
+  local i
+  for i in 1 2 3; do
+    if online; then ok "online"; say "network ok (probe $i)"; return 0; fi
+    sleep 1
+  done
+  # 没网不是"再等一下"能解决的事：把屏幕交给用户，让他选怎么连。
+  say "offline -> hand over to net gate"
+  stage_network_gate
+}
+
+# ---------------------------------------------------------------- 1.5 readiness
+# 极简不等于什么都不说。按下"开始"之前，用户应当知道：要拿手机、网通着、
+# 这块盘会被清空。清单放在选项上面，四个字开头，一眼扫得完。
+stage_readiness() {
+  step "Readiness"
+  say "readiness page"
+  local cores memg ndisk speed
+  cores=$(nproc 2>/dev/null || echo 1)
+  memg=$(awk '/MemTotal/{printf "%.0f", $2/1048576}' /proc/meminfo 2>/dev/null || echo 0)
+  # 块数只算"能装的盘"：安装盘自己不算（它就在跑这个系统），
+  # 也不该把 sr0 / loop / zram 这类当成硬盘数给用户看。
+  local live; live=$(live_disk || true)
+  ndisk=0
+  for d in $(lsblk -dno NAME,TYPE 2>/dev/null | awk '$2=="disk"{print $1}'); do
+    [ "$d" = "$live" ] && continue
+    ndisk=$((ndisk + 1))
+  done
+  speed=$(curl -fsS --max-time 6 -o /dev/null -w '%{speed_download}' \
+            https://mirrors.tuna.tsinghua.edu.cn/archlinux/iso/latest/ 2>/dev/null || echo 0)
+  speed=$(( ${speed%.*} * 8 / 1000000 ))
+  stage_network_gate          # 没网就先让用户把网连上（网线 / USB 共享 / Wi-Fi）
+  local netline="网络　已连通"
+  [ "${speed:-0}" -ge 1 ] && netline="网络　已连通，约 ${speed} Mbps"
+  ui_check \
+    "手机　装好对应 CLI 的 App：这条通道必须扫码登录，不登录就不出方案" \
+    "${netline}：CLI 和系统包都现场下载" \
+    "机器　${cores} 核 · 内存 ${memg} GB · 磁盘 ${ndisk} 块" \
+    "注意　继续会清空你选中的整块磁盘，先备份"
+  local a
+  a=$(ui_list "开始之前" "下面四条都确认了，再往下走。" \
+    "都准备好了，开始" "不用 AI，手动 archinstall" "关机退出") || a=3
+  if [ "$a" = 2 ]; then
+    # 第二条通道：不想扫码、不要 AI 方案的人，直接拿 ISO 自带的 archinstall 自己装。
+    # 我们只负责把终端还给他，之后一个字都不插手。
+    say "user chose manual archinstall"
+    ui_prog "手动安装" "接下来是 archinstall 自己的界面，我们不再插手。" -1 "tty1 · 按提示一步步走"
+    sleep 2
+    pkill -x dorch-ui 2>/dev/null || true
+    chvt 1 2>/dev/null || true
+    exec archinstall
+  fi
+  # "从硬盘启动"这一项删了：装完直接拔盘开机，固件自己就会从硬盘走。
+  # 留着一个"跳过安装"的按钮，只会让人在装到一半的时候点错。
+  if [ "$a" != 1 ]; then
+    say "user stopped at readiness"
+    ui_prog "已停止" "什么都没动，磁盘原样。确认安全后长按电源关机。" -1 "未做任何修改"
+    sleep 2
+    exit 0
+  fi
+  ok "user confirmed readiness"
+}
+
+# ---------------------------------------------------------------- 1. net gate
+# 没网就装不下去（系统包、CLI 全靠现场下载）。这里先不讲"请检查网络"这种空话，
+# 而是给三条能立刻做的路：插网线 / 手机 USB 共享 / 直接连 Wi-Fi。
+stage_wifi_connect() {
+  local dev list i n a ssid sec pw opts=() names=()
+  dev=$(iwctl station list 2>/dev/null | grep -vi 'no devices' \
+        | awk 'NR>4 && $1 ~ /^[a-z]{2,}[0-9a-z]*$/ {print $1}' | head -1)
+  if [ -z "$dev" ]; then
+    ui_prog "这台机器没有无线网卡" \
+      "插网线，或者手机开热点用数据线连电脑（手机里打开「USB 网络共享」）。" -1 "等你"
+    sleep 5
+    return 1
+  fi
+  ui_prog "正在扫周围的 Wi-Fi" "几秒钟就好。" -1 "扫描中"
+  iwctl station "$dev" scan >/dev/null 2>&1
+  sleep 4
+  list=$(iwctl station "$dev" get-networks 2>/dev/null \
+         | grep -E '^ +[^ -]' | sed -E 's/^ +//' | sed -E 's/ {2,}/|/g' | head -6)
+  [ -n "$list" ] || { ui_prog "没扫到 Wi-Fi" "把路由器挪近点，或者改用网线/USB 共享。" -1 "等你"; sleep 4; return 1; }
+  while IFS='|' read -r ssid sec; do
+    [ -n "$ssid" ] || continue
+    names+=("$ssid"); opts+=("$ssid")
+  done <<EOF
+$list
+EOF
+  [ ${#opts[@]} -gt 0 ] || return 1
+  opts+=("重新扫描")
+  a=$(ui_list "选一个 Wi-Fi" "加密的会再问一次密码。" "${opts[@]}") || return 1
+  if [ "$a" -gt ${#names[@]} ]; then
+    stage_wifi_connect
+    return $?
+  fi
+  ssid=${names[$((a - 1))]}
+  sec=$(printf '%s\n' "$list" | awk -F'|' -v s="$ssid" '$1==s{print $2}' | head -1)
+  case "$sec" in
+    open) : ;;
+    *) pw=$(ui_pass "连「$ssid」" "输 Wi-Fi 密码，连上就往下走。") || return 1 ;;
+  esac
+  ui_prog "正在连「$ssid」" "连上会自动继续。" -1 "连接中"
+  if [ "${sec:-}" = open ]; then
+    iwctl station "$dev" connect "$ssid" >/dev/null 2>&1
+  else
+    iwctl station "$dev" connect "$ssid" --passphrase "$pw" >/dev/null 2>&1
+  fi
+  sleep 6
+  online && return 0
+  ui_prog "没连上" "密码错了就再试一次，也可以换网线或 USB 共享。" -1 "等你"
+  sleep 4
+  return 1
+}
+
+stage_network_gate() {
+  local a
+  while ! online; do
+    ui_check \
+      "网线　把网线插上，一般自动就通" \
+      "手机　开热点，数据线连电脑，手机设置里打开「USB 网络共享」" \
+      "无线　点下面「连接 Wi-Fi」，选路由器、输密码" \
+      "为什么　装系统要现场下载系统包和 CLI，没网装不下去"
+    a=$(ui_list "先把网连上" "这台机器还没连上网，先选一种方式。" \
+        "再检测一次" "连接 Wi-Fi" "关机退出") || a=3
+    case "$a" in
+      1) ui_prog "正在重测网络" "插好网线或打开 USB 共享后，这里会自动通过。" -1 "检测中"
+         # 新插上的网线/USB 共享不一定自动拿到地址，这里补一刀 DHCP
+         for nic in /sys/class/net/*; do
+           nic=$(basename "$nic")
+           case "$nic" in lo|wl*) continue ;; esac
+           ip -4 addr show "$nic" 2>/dev/null | grep -q 'inet ' || dhcpcd "$nic" >/dev/null 2>&1
+         done
+         sleep 2 ;;
+      2) stage_wifi_connect ;;
+      *) ui_prog "已停止" "什么都没动，磁盘原样。" -1 "未做任何修改"; sleep 2; exit 0 ;;
+    esac
+  done
+  ok "network up"
+}
+
+# ---------------------------------------------------------------- 1a. eject
+# 装完重启又进安装器：UEFI 的启动顺序里 U 盘仍然排第一，光"重新启动"没用。
+# 做两件事：① 把下一次启动指向硬盘上的系统（BootNext，只生效一次）；
+# ② 把安装介质上的挂载都卸掉、能 eject 就 eject。
+prefer_disk_boot() {
+  local line num label
+  line=$(efibootmgr 2>/dev/null | awk '/^Boot[0-9A-Fa-f]{4}/' \
+          | grep -viE 'ventoy|usb|uefi shell' \
+          | grep -iE 'arch|linux|grub|systemd' | head -1)
+  [ -n "$line" ] || line=$(efibootmgr 2>/dev/null | awk '/^Boot[0-9A-Fa-f]{4}/' \
+          | grep -viE 'ventoy|usb|uefi shell' | head -1)
+  num=$(printf '%s' "$line" | sed -E 's/^Boot([0-9A-Fa-f]{4}).*/\1/')
+  label=$(printf '%s' "$line" | sed -E 's/^Boot[0-9A-Fa-f]{4}[* ]*//' | cut -c1-40)
+  # 全新装机时固件里往往还没有目标盘的启动项：挑不到就自己建一条，指向目标盘的
+  # systemd-boot（GRUB 布局则换 grubx64.efi）。原实现挑不到只 warn，U 盘还在、
+  # 重启又进 Ventoy live —— 2026-12-21 两轮实测都栽在这。这段曾写在孤儿函数
+  # stage_boot_installed 里、从没被调用；现合入本函数。
+  if [ -z "$num" ]; then
+    local tdisk tpart efi='\EFI\systemd\systemd-bootx64.efi'
+    tdisk="$TARGET"
+    case "$TARGET" in
+      *nvme*|*mmcblk*) tpart="${TARGET}p1" ;;
+      *) tpart="${TARGET}1" ;;
+    esac
+    # ROOTM 是 stage_bundle 的局部变量，这里可能不在作用域：用 :- 兜住，
+    # 别撞 set -u 静默退出的坑。
+    if [ -n "${ROOTM:-}" ] && [ -f "$ROOTM/efi-missing-grub" ]; then
+      efi='\EFI\GRUB\grubx64.efi'
+    fi
+    if efibootmgr -c -d "$tdisk" -p 1 -L "dorch" -l "$efi" >/dev/null 2>&1; then
+      ok "created EFI entry dorch -> $efi on $tpart"
+      line=$(efibootmgr 2>/dev/null | awk '/^Boot[0-9A-Fa-f]{4}/' | grep -i 'dorch' | head -1)
+      num=$(printf '%s' "$line" | sed -E 's/^Boot([0-9A-Fa-f]{4}).*/\1/')
+      label="dorch"
+    else
+      warn "cannot create EFI entry for $tdisk"
+    fi
+  fi
+  # BootNext 只生效一次；同时把目标盘提到 BootOrder 最前，下次不插盘也能进系统。
+  if [ -n "$num" ]; then
+    local order
+    order=$(efibootmgr 2>/dev/null | sed -nE 's/^BootOrder: *//p' | tr -d ' ')
+    case ",$order," in
+      *",$num,"*) order="$num,$(printf '%s' "$order" | tr ',' '\n' | grep -v "^$num\$" | paste -sd, -)" ;;
+      *) order="$num${order:+,$order}" ;;
+    esac
+    efibootmgr -o "$order" >/dev/null 2>&1 && ok "boot order: $order"
+    if efibootmgr --bootnext "$num" >/dev/null 2>&1; then
+      ok "next boot: $label ($num)"
+      echo "[$(date +%T)] bootnext=$num $label" >> "$LOG"
+    fi
+  else
+    warn "no EFI entry for the disk; the stick must come out"
+    echo "[$(date +%T)] bootnext: none" >> "$LOG"
+  fi
+  local m src
+  for m in /run/ventoy /run/archiso/bootmnt; do
+    findmnt -no TARGET -T "$m" >/dev/null 2>&1 && umount -l "$m" 2>/dev/null || true
+  done
+  if command -v eject >/dev/null 2>&1; then
+    src=$(findmnt -no SOURCE -T /run/ventoy 2>/dev/null | head -1)
+    [ -n "$src" ] && eject "$src" 2>/dev/null || true
+  fi
+}
+
+# ---------------------------------------------------------------- 2. login
+# doubao auth status returns 0 even when logged out (it just prints
+# login_required), and what it prints is Chinese, which a console cannot
+# render. Only a positive signal counts: a real session prints "用户 ID".
+logged_in() {
+  local o rc
+  # 只要 login 进程还活着，auth status 就会报一个"登录成功"的中间态，
+  # 进程一退出就没了。所以先要求登录进程已退出，再看终态。
+  if pgrep -f 'doubao login' >/dev/null 2>&1; then
+    printf '[%s] auth -> login process still running, not a final state\n' "$(date +%H:%M:%S)" >> "$LOG"
+    return 1
+  fi
+  o=$(cli_auth_status); rc=$?
+  printf '[%s] auth(rc=%s) -> %s\n' "$(date +%H:%M:%S)" "$rc" "$(printf %s "$o" | head -1)" >> "$LOG"
+  [ "$rc" -eq 0 ] || return 1
+  case "$o" in
+    *"用户 ID"*|*"User ID"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+stage_login() {
+  step "Sign in with the Doubao app"
+  if logged_in; then
+    say "already logged in"; ok "already signed in"; return 0
+  fi
+  say "QR login"
+  local n=0 rc=0
+  while ! logged_in; do
+    n=$((n + 1))
+    [ "$n" -gt 3 ] && die "no sign-in after 3 tries. Run: dorch-login"
+    st sign-in -1 "scan the QR (try $n)"
+    # 只有一条登录路径：现场装 CLI，再由它自己出二维码。
+    # 二维码长什么样是 CLI 的事，不是安装器的事。
+    dorch-login
+    rc=$?
+    if [ "$rc" -eq 5 ]; then
+      # 扫码是这条通道的前置条件：没有 CLI 就没有二维码，没有登录就没有方案。
+      # 以前这里退回"跳过登录、照常安装"，等于让用户装出一台不会说话的机器。
+      warn "CLI unavailable (npm/registry); refusing to continue signed-out"
+      die "拉不到 doubao CLI（npm 或 registry 不通）。这条通道必须先登录，不跳过。修好网络后重跑；不想登录就走 03 页的「手动 archinstall」，或用 tty2 直接敲 archinstall。"
+    fi
+    sleep 1
+  done
+  ok "signed in. credentials stay in live RAM, never in the image"
+  st signed in 100 "signed in"
+}
+
+# ---------------------------------------------------------------- 3. probe
+stage_probe() {
+  step "This machine"
+  # 登录页的瀑布泵到此为止。login.sh 现在自己会 trap EXIT 收摊，但历史上漏过：
+  # 一个 ppid=1 的孤儿泵会继续每 0.5 秒把 qr.log 贴到 ui-stream，
+  # 于是后面每一屏（尤其是"起草方案"）都在闪回 installing npm。
+  # 向导是后面所有页面的主人，进这一屏就把它按掉，别赌上一个进程的自觉。
+  rm -f /run/doubao/.pump /run/doubao/.pump.pid 2>/dev/null || true
+  say "probing hardware"  ui_prog "读取这台机器" "CPU、内存、磁盘、固件。只读，不动盘。" -1 "probe.sh 运行中"
+  st hardware -1 "cpu / memory / disks / firmware"
+  if ! /usr/local/lib/dorch/probe.sh > "$RUN/probe.json" 2>>"$LOG"; then
+    die "hardware probe failed, log: $LOG"
+  fi
+  python3 - "$RUN/probe.json" > "$RUN/probe.txt" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+fw = d["firmware"]
+print("firmware   %s   secureboot=%s" % (fw["mode"].upper(), fw["secureBoot"]))
+print("cpu        %s (%s threads)" % (d["cpu"]["model"], d["cpu"]["threads"]))
+print("memory     %s MiB" % d["memoryMiB"])
+for g in d.get("gpus") or []:
+    print("gpu        %s %s" % (g["vendor"], g["device"]))
+print("")
+for disk in d["disks"]:
+    flag = "  <- mounted" if disk["mounted"] else ""
+    print("disk       %s  %sGiB  %s%s" % (disk["device"], disk["sizeGiB"], disk["model"], flag))
+    for p in disk["partitions"]:
+        print("             %s  %sGiB  %s  %s  %s" % (
+            p["device"], p["sizeGiB"], p["fs"] or "-", p["label"] or "-",
+            ",".join(p["mountpoints"]) or "-"))
+for w in d.get("warnings") or []:
+    print("note       %s" % w)
+PY
+  while IFS= read -r l; do printf '          %s\n' "$l"; done < "$RUN/probe.txt"
+  blank
+  ok "hardware read"
+}
+
+# ---------------------------------------------------------------- 4. disk
+stage_pick_disk() {
+  step "Target disk"
+  say "pick disk"
+  local cand=() line dev size model mounted
+  # 用 | 而不是 TAB 分隔：IFS 里含空白字符时 bash 会把连续分隔符合并，
+  # 空的 model 字段被吃掉，后面的值整体前移一格（盘的信息就错位了）。
+  local live; live=$(live_disk || true)
+  while IFS='|' read -r dev size model mounted; do
+    [ -n "${dev:-}" ] || continue
+    # 安装盘（U 盘/ventoy 数据盘）不能当目标：选它就是把正在运行的系统抹掉。
+    [ "$dev" = "$live" ] && { warn "skip live media /dev/$dev"; continue; }
+    cand+=("$dev|$size|$model|$mounted")
+  done < <(python3 - "$RUN/probe.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+for k in d["disks"]:
+    if k["sizeGiB"] >= 20:
+        print("%s|%s|%s|%s" % (k["device"], k["sizeGiB"], k["model"], str(k["mounted"]).lower()))
+PY
+)
+  [ ${#cand[@]} -gt 0 ] || die "no disk of 20GiB or more. Nothing to install on."
+
+  # ---- 先摸清"这块盘上有什么" -----------------------------------------
+  # 三种情况对用户说的话完全不同：空盘只说"整块归新系统"；装了 Windows 的盘
+  # 不能说"清空空闲分区"——这一版引擎只做整盘 wipe（plan.sh 里写死 wipe:true，
+  # 不支持双系统）。所以有分区、又没有空整盘时，给建议页把他送回 Windows，
+  # 而不是含糊地让他"选一块盘"。
+  local blank=() used=() has_ntfs=0 parts fstypes free
+  for line in "${cand[@]}"; do
+    IFS='|' read -r dev size model mounted <<< "$line"
+    parts=$(lsblk -bno TYPE,SIZE "/dev/$dev" 2>/dev/null | awk '$1=="part"{si+=$2} END{print si+0}')
+    fstypes=$(lsblk -no FSTYPE "/dev/$dev" 2>/dev/null | tr '\n' ' ')
+    case "$fstypes" in *ntfs*) has_ntfs=1 ;; esac
+    if [ "${parts:-0}" -eq 0 ]; then
+      blank+=("$line")
+    else
+      free=$(( size - parts / 1073741824 ))
+      used+=("$line|$free")
+    fi
+  done
+
+  if [ ${#blank[@]} -eq 0 ]; then
+    # 没有空整盘：讲清楚为什么不能往下走，再给可执行的动作、空间和分区建议。
+    # 双系统的关键一条是"独立 EFI 分区"：Windows 功能更新会重写自己的 ESP 并
+    # 清理 NVRAM 里的非微软启动项，共用一块 ESP 时 Arch 的入口就被挤掉了。
+    local sub="这一版会把选中的盘整块清空，不保留原有系统。"
+    if [ "$has_ntfs" = 1 ]; then
+      sub="这台机器上装着 Windows。这一版只做整盘安装，不能只占用空闲分区。"
+      ui_check \
+        "空间　桌面用建议留 100 GB 以上，最低 60 GB；只装系统 40 GB 起" \
+        "EFI　给 Arch 单独一块 EFI 分区，512 MB – 1 GB，FAT32" \
+        "原因　别和 Windows 共用 ESP：Windows 升级重写自己那块 EFI 时，" \
+        "　　　会把 Arch 的启动项从 NVRAM 里挤掉，表现为开机直接进 Windows"
+    else
+      ui_check \
+        "空间　整块盘都会归新系统，上面的分区和数据不再保留" \
+        "备份　动手前先把要留的文件拷出去"
+    fi
+    local a
+    a=$(ui_list "先腾出一块盘来" "$sub" \
+      "我回 Windows 里腾空间（磁盘管理 → 压缩卷）" \
+      "我另插一块空盘，重新检测" \
+      "关机，先不装") || a=3
+    case "$a" in
+      1) die "user is going back to Windows to free space" ;;
+      2) die "user will plug in an empty disk, then boot again" ;;
+      *) die "user stopped before choosing a disk. Nothing was touched." ;;
+    esac
+  fi
+
+  # 有空盘就只列空盘：装了数据的盘不列出来，免得误选成"整块清空"
+  cand=("${blank[@]}")
+
+  local opts=() i=1 pick
+  for line in "${cand[@]}"; do
+    IFS='|' read -r dev size model mounted <<< "$line"
+    # 人话在前、型号在后：/dev/vdb 这种名字对普通用户没有意义，
+    # 它出现在复核页和日志里是必要的，所以留作副标题而不是主标题。
+    local lbl="${size} GB 的硬盘"
+    [ -n "${model:-}" ] && lbl="$lbl · $model"
+    [ "$mounted" = true ] && lbl="$lbl · 已挂载"
+    opts+=("$lbl")
+    i=$((i + 1))
+  done
+  opts+=("都不是，退出")
+
+  [ ${#cand[@]} -eq 1 ] && info "only one candidate disk"
+  pick=$(ui_list "选一块盘来装系统" "选中的盘会被整块清空，不能撤销。拿不准就选容量最大的那块。" "${opts[@]}") \
+    || no_answer 1800
+  [ -n "$pick" ] || die "bad answer: no number reached the prompt."
+  case "$pick" in
+    ''|*[!0-9]*) die "bad answer: '$pick'." ;;
+  esac
+  [ "$pick" -ge 1 ] && [ "$pick" -le ${#cand[@]} ] || die "you quit. Nothing was written."
+
+  IFS='|' read -r dev size model mounted <<< "${cand[$((pick - 1))]}"
+  TARGET=$dev
+  # 给人看的名字：后面所有页面的标题都用它，不让 /dev/xxx 出现在主标题上
+  TARGET_HUMAN="${size} GB 的硬盘 · ${model}"
+  say "target=$TARGET"
+  ok "target: $TARGET  (${size}GiB)"
+  st disk 100 "$TARGET"
+}
+
+# ---------------------------------------------------------------- 5. plan
+stage_desktop() {
+  step "Which desktop"
+  say "pick desktop"
+  # 桌面决定 profile_config 和包列表，必须在模型起草**之前**定死：
+  # 让模型自己挑，它会写 null，事后补也补不回 sddm 和输入法。
+  local a
+  a=$(ui_list "装哪种桌面" \
+      "装完的机器要进图形桌面。选一个，方案会按它配好登录管理器和中文输入法。" \
+      "KDE Plasma — 功能最全，资源占用最高（推荐）" \
+      "GNOME — 现代简洁，占用中等" \
+      "Xfce4 — 最轻最快，功能最少" \
+      "保持命令行（不装桌面）") || a=4
+  case "$a" in
+    1) DESKTOP_CHOICE=kde ;;
+    2) DESKTOP_CHOICE=gnome ;;
+    3) DESKTOP_CHOICE=xfce ;;
+    *) DESKTOP_CHOICE=none ;;
+  esac
+  case "$DESKTOP_CHOICE" in
+    kde) DESKTOP_NAME="KDE Plasma" ;;
+    gnome) DESKTOP_NAME=GNOME ;;
+    xfce) DESKTOP_NAME=Xfce4 ;;
+    *) DESKTOP_NAME=none ;;
+  esac
+  printf '%s\n' "$DESKTOP_CHOICE" > "$RUN/desktop.choice"
+  say "desktop: $DESKTOP_CHOICE"
+  case "$DESKTOP_CHOICE" in
+    none) ok "no desktop: command line only" ;;
+    kde)  ok "KDE Plasma + fcitx5 中文，登录管理器 sddm" ;;
+    gnome) ok "GNOME + fcitx5 中文，登录管理器 lightdm" ;;
+    xfce)  ok "Xfce4 + fcitx5 中文，登录管理器 lightdm" ;;
+  esac
+}
+
+stage_plan() {
+  step "Doubao drafts the plan"
+  ui_prog "AI 在起草方案" "目标盘 $TARGET。分区、文件系统、引导由模型写成 archinstall 配置。" -1 "生成中"
+  say "planning for $TARGET"
+  st plan -1 "reading hardware, drafting layout"
+  info "the model writes the archinstall config itself — no translation layer."
+  info "it only sees hardware + the disk you chose. you review it before any write."
+  ( /usr/local/lib/dorch/plan.sh --hw "$RUN/probe.json" --disk "$TARGET" \
+      --out "$RUN/archinstall.json" ) >>"$LOG" 2>&1 &
+  local pid=$! t=0
+  while kill -0 $pid 2>/dev/null; do
+    sleep 3; t=$((t + 3))
+    # 这一屏没有可测的进度，就把"已经等了多久"如实写出来，别只显示"生成中"
+    ui_pct "-" "模型在读硬件信息、写分区方案 · 已用 ${t} 秒"
+    # 信息流必须跟着这一屏走：plan.sh 的探针读数、模型请求、补字段、校验
+    # 都写在 $LOG 里，不刷就是把上一阶段的登录/装包日志留在"AI 在起草方案"下面。
+    ui_stream
+    [ $((t % 15)) -eq 0 ] && info "still thinking... ${t}s"
+  done
+  wait $pid || die "config generation failed (login? network? bad JSON?). log: $LOG"
+  ui_stream
+  [ -s "$RUN/archinstall.json" ] || die "archinstall.json is empty."
+  # 包注入（nodejs / freetype2 / wqy-microhei）已在 plan.sh 里、封口之前完成。
+  # 这里不再改 archinstall.json：封口哈希覆盖整个配置，封口后改包必被拒装。
+  ok "config received"
+}
+
+# ---------------------------------------------------------------- 6. review
+stage_review() {
+  step "Review the config"
+  say "review config"
+  python3 - "$RUN/archinstall.json" > "$RUN/review.txt" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1], encoding="utf-8"))
+md = ((c.get("disk_config") or {}).get("device_modifications") or [{}])[0]
+print("target     %s   wipe=yes" % md.get("device"))
+print("")
+print("partitions")
+for p in md.get("partitions") or []:
+    ln = p.get("size") or {}   # archinstall 4.5 的键是 size，不是 length
+    if ln.get("value") in (0, None) or (ln.get("unit") or "").lower() == "b":
+        size = "rest"
+    else:
+        size = "%s%s" % (ln.get("value"), ln.get("unit"))
+    print("  %-26s %-7s %s" % (p.get("mountpoint") or "-", p.get("fs_type"), size))
+    for s in p.get("btrfs") or []:
+        print("      subvol %-12s -> %s" % (s.get("name"), s.get("mountpoint")))
+print("")
+prof = c.get("profile_config") or {}
+det = ((prof.get("profile") or {}).get("details") or []) if prof else []
+de = ", ".join(det) if det else "none"
+loc = c.get("locale_config") or {}
+print("desktop    %-20s hostname %s" % (de, c.get("hostname")))
+print("tz/locale  %s / %s.%s" % (c.get("timezone"), loc.get("sys_lang"), loc.get("sys_enc")))
+pk = c.get("packages") or []
+print("packages   %d" % len(pk))
+for i in range(0, min(len(pk), 30), 6):
+    print("           " + "  ".join(pk[i:i + 6]))
+PY
+  while IFS= read -r l; do printf '          %s\n' "$l"; done < "$RUN/review.txt"
+  blank
+
+  local a
+  a=$(ui_list "确认这份方案" "会清空 $TARGET 上的全部内容，并照此写入。" "继续安装" "先退出") \
+    || no_answer 1800
+  [ "$a" = 1 ] || die "you quit. Nothing was written."
+}
+
+# ---------------------------------------------------------------- 7. account
+# The account name is the user's call. The model does not choose it —
+# pressing Enter takes the default, typing replaces it.
+stage_password() {
+  step "Account for the new system"
+  local name=arch p1 p2
+  ok "account: $name (fixed default; rename later on the target if you care)"
+
+  # 密码在 lvgl 键盘上输，终端不再 echo/read 任何东西。
+  local n=0
+  while :; do
+    n=$((n + 1))
+    [ "$n" -gt 5 ] && die "password not accepted after 5 tries."
+    p1=$(ui_pass "设置 $name 的密码" "至少 8 位。输错了就重来，不会写盘。") || die "no password from the lvgl front end."
+    if [ ${#p1} -lt 8 ]; then
+      ui_prog "密码太短" "至少 8 位，再来一次。" 0 "这轮不会写盘"
+      sleep 2
+      continue
+    fi
+    p2=$(ui_pass "再输一次" "两次要一样。") || die "no password from the lvgl front end."
+    [ "$p1" = "$p2" ] && break
+    ui_prog "两次不一致" "重新来一遍。" 0 "这轮不会写盘"
+    sleep 2
+  done
+  PASSWORD=$p1
+  ok "password recorded (goes to the target shadow only, never to the log)"
+
+  # 凭据走 archinstall 自己的 --creds 格式：!users / !password 是明文，
+  # 由 archinstall 调 crypt 生成哈希。安装器不再自己算 —— 上一版用
+  # openssl passwd -6 自算，结果目标机上密码对不上，是这轮查不出来的一条。
+  DOUBAO_PW=$PASSWORD python3 - "$RUN/creds.json" "$name" <<'PY'
+import json, os, sys
+pw = os.environ.pop("DOUBAO_PW")
+json.dump({"!users": [{"username": sys.argv[2], "!password": pw,
+                       "sudo": True, "groups": ["wheel"]}],
+           "!root-password": pw},
+          open(sys.argv[1], "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+  chmod 600 "$RUN/creds.json"
+  ok "creds written (mode 600, never enters the log or the target image)"
+}
+
+# ---------------------------------------------------------------- 封口复核
+seal_check() {
+  if python3 /usr/local/lib/dorch/validate.py --verify-seal "$RUN/archinstall.json" \
+       >>"$LOG" 2>&1; then
+    ok "config seal matches"
+    return 0
+  fi
+  bad "config seal mismatch — refusing to go on. last log lines:"
+  tail -3 "$LOG" | while IFS= read -r l; do printf '            %s\n' "$l"; done
+  return 1
+}
+
+# ---------------------------------------------------------------- 8. dry run
+stage_dryrun() {
+  step "Dry run"
+  say "dry run"
+  ui_prog "预演一遍" "archinstall 先解析配置，不动盘。这一步不写任何东西。" 30 "dry-run 进行中"
+  # 评审看的是这份配置，archinstall 读的也是它。中间隔着账号密码和 dry-run，
+  # 文件被换掉必须当场拒装 —— 封口在 plan 阶段写，这里和写盘前各复核一次。
+  seal_check || die "the config no longer matches what you reviewed."
+  st dry-run 30 "archinstall --dry-run"
+  info "archinstall parses the config and says whether it accepts it."
+  info "nothing is written in this step."
+  # 放到后台 + 每秒刷一次信息流：dry-run 实测十几秒，同步跑就是十几秒的
+  # 空屏（标题说"预演一遍"，下面什么都没有）。和安装那一屏同一套写法。
+  archinstall --silent --skip-ntp --skip-wkd --config "$RUN/archinstall.json" \
+    --creds "$RUN/creds.json" --dry-run </dev/null >>"$LOG" 2>&1 &
+  local dpid=$! dt=0
+  while kill -0 "$dpid" 2>/dev/null; do
+    sleep 1; dt=$((dt + 1))
+    ui_pct 30 "预演中 · 已用 ${dt} 秒"
+    ui_stream
+  done
+  if wait "$dpid"; then
+    say "dry-run ok"
+    ok "dry run passed: this archinstall accepts the config"
+  else
+    bad "dry run failed: this archinstall rejected the config"
+    tail -60 "$LOG" > "$RUN/last-error.txt" 2>/dev/null || true
+    info "reason is in the log (English summary only on this screen):"
+    info "  $RUN/last-error.txt   (tty2: less $LOG)"
+    # dry-run 失败 = archinstall 明说这份配置它不认。不给"照样装"的选项：
+    # 认不出来的配置写下去，就是上一轮那种装到一半、开不了机的盘。
+    die "stopped: the config does not match this archinstall version."
+  fi
+}
+
+# ---------------------------------------------------------------- 9. install
+# --skip-ntp / --skip-wkd are not optional niceties:
+#   archinstall enters _verify_service_stop() after device modifications, which
+#   loops `while True` on `timedatectl show -p NTPSynchronized` with no timeout.
+#   Without NTP sync (QEMU, no network) it hangs mid-write for ever -- measured
+#   twenty minutes of zero IO. Same for archlinux-keyring-wkd-sync.
+stage_install() {
+  step "Install: partition, write, bootloader"
+  say "install start"
+  ui_prog "准备开始安装" "${TARGET_HUMAN}（$TARGET）。下一步会分区并写入，中途不能撤销。" 0 "等你确认"
+  local a
+  a=$(ui_list "开始写入" "现在开始分区并写盘，中途断电会留下半成品。" "开始写入（不可撤销）" "停止，退出") \
+    || no_answer 1800
+  [ "$a" = 1 ] || die "you quit. The disk was not touched."
+
+  seal_check || die "the config changed after review. Nothing was written."
+  local t0; t0=$(date +%s)
+  # 主标题说人话，设备名退到副标题的括号里
+  # 不在这里报任何数：配置里的 packages 只是顶层点名的那十几个，pacman 还会
+  # 拉依赖，实际装的是四百多个包——嘴上说"15 个"、屏幕下面滚到 458，就是自相矛盾。
+  # 包数、进度、剩余时间全部由下面的循环按 pacman 自己报的数实时算、实时上屏。
+  # 整笔要下多少字节不留预估值：`pacman -S --print` 在这套依赖闭包上给 948 MB，
+  # pacman 自己报的是 697 MiB，差三成——拿它算"全程剩约"就是编数。
+  # 现在只认 pacman 每批开头报的 "Total Download Size"，见循环里的 batch_dl_b。
+  ui_prog "正在把系统装到这块盘上" \
+    "${TARGET_HUMAN}（$TARGET）。正在分区、复制系统文件、装引导。包数和剩余时间这一屏按 pacman 实际报的实时算；别断电。" 0 "开始"
+  st install 0 "archinstall writing $TARGET" "$t0"
+  info "archinstall is running in the background; its own UI stays in the log."
+  archinstall --silent --skip-ntp --skip-wkd --config "$RUN/archinstall.json" \
+    --creds "$RUN/creds.json" </dev/null >>"$LOG" 2>&1 &
+  : > "$RUN/ui-stream" 2>/dev/null || true   # 新阶段，旧行不许留在屏幕上
+  local pid=$! t=0 pct rc=0
+  # 三个真数字，都来自机器：装到第几个包（pacman 自己的 (n/total)）、
+  # 网络进来多少（/proc/net/dev）、盘上落了多少（/mnt 用量，3 秒一算）。
+  # 以前只给"已写入 N MB · M MB/s"：下载阶段盘上还没动，屏幕就一直是 0 MB/s，
+  # 看着像卡死（用户原话：下载包的时候显示 0MB/s，写入倒是会更新）。
+  local rx_prev rx_now rxmbs=0 pk_done=0 pk_total=0 counts eta_s=""
+  local pk_base=0 batch_total=0 pk_batch=0 batch_dl_b=0
+  # 字节进度：pacman 自己报的总量，用来算"剩下多久"。全程平均速率打底，
+  # 不用瞬时值——瞬时值每 3 秒抖一次，算出来的剩余时间就在屏幕上来回跳。
+  local b_cur=0 b_cur_max=0 b_cum=0 b_cum_prev=0 ewma=0 rate_new=0 remain_b=0 left=0
+  local mmss
+  rx_prev=$(awk -F'[: ]+' '/^ *(eth|enp|ens|wlan|wlp)/{s+=$2} END{print s+0}' /proc/net/dev 2>/dev/null)
+  rx_prev=${rx_prev:-0}
+  while kill -0 $pid 2>/dev/null; do
+    sleep 1; t=$((t + 1))
+
+    # 1) 包进度：pacman 的 "Total ( 62/158)" 是唯一可靠的分母
+    counts=$(tr '\r' '\n' < "$LOG" 2>/dev/null | grep -oE 'Total \( *[0-9]+/[0-9]+\)' | tail -1)
+    if [ -n "$counts" ]; then
+      pk_done=$(printf '%s' "$counts" | sed -E 's/.*\( *([0-9]+)\/[0-9]+\)/\1/')
+      pk_total=$(printf '%s' "$counts" | sed -E 's/.*\( *[0-9]+\/([0-9]+)\)/\1/')
+    fi
+    # 进度条只按时间单向前进：批次内的 n/total 会让条来回跳（"下了又下"）。
+    pct=$(( t * 100 / 600 ))
+    [ $pct -gt 95 ] && pct=95; [ $pct -lt 1 ] && pct=1
+
+    if command -v prow >/dev/null 2>&1; then
+      prow "write to $TARGET" "$pct" "${t}s"
+    fi
+    [ $((t % 5)) -eq 0 ] && st install "$pct" "writing, ${t}s" "$t0"
+
+    # 2) 网络速度：/proc/net/dev 的 rx 增量，折成 MB/s
+    rx_now=$(awk -F'[: ]+' '/^ *(eth|enp|ens|wlan|wlp)/{s+=$2} END{print s+0}' /proc/net/dev 2>/dev/null)
+    rx_now=${rx_now:-0}
+    rxmbs=$(( (rx_now - rx_prev) / 1048576 ))
+    [ $rxmbs -lt 0 ] && rxmbs=0
+    rx_prev=$rx_now
+
+    # 3) 时间：分:秒，比"已用 743 秒"好读
+    mmss=$(printf '%d 分 %02d 秒' $((t / 60)) $((t % 60)))
+    # 5) 已下字节 + 速率 + 全程剩余（每 3 秒算一次；日志可能几十万行）
+    #    已下：pacman 每批的 "Total ( 12/158) 135.5 MiB" 里那个字节数，跨批次累加
+    #          （新批次从 0 重数，所以只加增量）。
+    #    速率：EWMA，每 3 秒一个样本、权重 1/4。不用瞬时值（每屏抖），
+    #          也不用全程平均（开始时永远偏低、后面永远追不上）。
+    #    剩余：(总字节 - 已下) / EWMA，>90 秒只报到分钟——成熟安装器都这么报，
+    #          因为秒级数字没人看得进去，只会显得在乱跳。
+    if [ $((t % 3)) -eq 1 ]; then
+      eval "$(tail -c 400000 "$LOG" 2>/dev/null | tr '\r' '\n' | awk '
+        function b(v,u){ sub(/[A-Za-z]+$/,"",v)
+          if (u=="GiB") return v*1073741824; if (u=="MiB") return v*1048576
+          if (u=="KiB") return v*1024; return v+0 }
+        /Total \(/ { for(i=1;i<=NF;i++) if ($i=="MiB"||$i=="GiB"||$i=="KiB") { cur=b($(i-1),$i); break } }
+        END { printf "b_cur=%d\n", cur }')"
+      b_cur=${b_cur:-0}
+      if [ "$b_cur" -ge "$b_cur_max" ]; then
+        b_cum=$(( b_cum + b_cur - b_cur_max ))
+      else
+        b_cum=$(( b_cum + b_cur ))
+      fi
+      b_cur_max=$b_cur
+      if [ "$b_cum" -gt "${b_cum_prev:-0}" ]; then
+        rate_new=$(( (b_cum - b_cum_prev) / 3 ))
+        if [ "${ewma:-0}" -le 0 ]; then ewma=$rate_new; else ewma=$(( (ewma * 3 + rate_new) / 4 )); fi
+        b_cum_prev=$b_cum
+      fi
+    fi
+    # 本批要下多少字节：pacman 在这批开头自己报的 "Total Download Size: 697.06 MiB"。
+    # 不用 --print 预估的全程总量：实测那一版给 948 MB，pacman 实际报 697 MiB，
+    # 差 36%，套上去"剩约"就是编的。屏幕上只用 pacman 自己报的数。
+    local bt
+    bt=$(tr '\r' '\n' < "$LOG" 2>/dev/null | grep -E 'Total Download Size:' | tail -1 \
+           | grep -oE '[0-9.]+ *(KiB|MiB|GiB)')
+    batch_dl_b=0
+    if [ -n "$bt" ]; then
+      batch_dl_b=$(printf '%s' "$bt" | awk '{v=$1+0; u=$2;
+        if (u=="GiB") v*=1073741824; else if (u=="MiB") v*=1048576; else v*=1024;
+        printf "%d", v}')
+    fi
+    eta_s=""
+    if [ "${ewma:-0}" -gt 0 ] && [ "${batch_dl_b:-0}" -gt 0 ]; then
+      remain_b=$(( batch_dl_b - b_cur )); [ "$remain_b" -lt 0 ] && remain_b=0
+      left=$(( remain_b / ewma ))
+      [ "$left" -gt 86400 ] && left=86400
+      if [ "$left" -ge 90 ]; then
+        eta_s=$(printf '剩约 %d 分' $(( (left + 30) / 60 )))
+      else
+        eta_s=$(printf '剩约 %d 秒' "$left")
+      fi
+    fi
+
+    # pacstrap 不是一个大队列：它按批装（一批 5 个、下一批 40 个……），
+    # pacman 的 (n/total) 每批都从 0 重新数。只贴这个数字，用户看到的就是
+    # "怎么装完又从头装一遍"。所以报"第几批 + 这一批 + 累计"，累计只增不减。
+    if [ "${pk_total:-0}" -gt 0 ] && [ "$pk_total" != "${batch_total:-0}" ]; then
+      [ "${batch_total:-0}" -gt 0 ] && pk_base=$(( pk_base + batch_total ))
+      batch_total=$pk_total
+      pk_batch=$(( ${pk_batch:-0} + 1 ))
+    fi
+    if [ "${pk_total:-0}" -gt 0 ]; then
+      ui_pct "$pct" "第 ${pk_batch:-1} 批 · 这一批 ${pk_done}/${pk_total} 个 · 累计 ${pk_base:-0} 个已装完 · 本批下载 $(( ${b_cur:-0} / 1048576 ))/$(( ${batch_dl_b:-0} / 1048576 )) MB · $(( ${ewma:-0} / 1048576 )) MB/s · 已用 ${mmss}${eta_s:+ · $eta_s}"
+    elif [ "${pk_base:-0}" -gt 0 ]; then
+      ui_pct "$pct" "包都装完了，正在写引导和配置 · 共下载 $(( ${b_cum:-0} / 1048576 )) MB · 已用 ${mmss}"
+    else
+      ui_pct "$pct" "下载 $(( ${b_cur:-0} / 1048576 )) MB · $(( ${ewma:-0} / 1048576 )) MB/s · 已用 ${mmss}${eta_s:+ · $eta_s}"
+    fi
+    ui_stream
+    command -v sb_tick >/dev/null 2>&1 && sb_tick
+  done
+  if command -v pfin >/dev/null 2>&1; then pfin "write to $TARGET" "${t}s"; fi
+  wait $pid; rc=$?
+  if [ $rc -eq 0 ]; then
+    INSTALL_OK=1
+    st installed 100 "partition/write/bootloader ok" "$t0"
+    ok "install finished"
+    # 装完再用同一份封印复核一次：前面的两次都在写盘前，证明的是"要装的东西
+    # 没被换过"；这一次证明的是"盘上那份配置就是审过的那份"。结果写进日志和
+    # /run/dorch/seal-verify.txt，随 machine 记忆一起进目标机，事后可核对。
+    if seal_check; then
+      printf 'seal=ok %s\n' "$(date -Is)" > "$RUN/seal-verify.txt" 2>/dev/null || true
+    else
+      printf 'seal=MISMATCH %s\n' "$(date -Is)" > "$RUN/seal-verify.txt" 2>/dev/null || true
+    fi
+  else
+    INSTALL_OK=0
+    st install failed 0 "archinstall exit $rc"
+    bad "archinstall failed, exit $rc"
+    tail -60 "$LOG" > "$RUN/last-error.txt" 2>/dev/null || true
+    info "reason is in the log (English summary only on this screen):"
+    info "  $RUN/last-error.txt   (tty2: less $LOG)"
+  fi
+}
+
+# ---------------------------------------------------------------- 10. bundle
+stage_bundle() {
+  step "Put doubao into the new system"
+  [ "${INSTALL_OK:-0}" = 1 ] || { warn "install failed, skipped."; return 0; }
+  say "bundle doubao into target"
+  st staging CLI -1 "copying doubao runtime into the target"
+  local part
+  case "$TARGET" in
+    *nvme*|*mmcblk*) part="${TARGET}p2" ;;
+    *) part="${TARGET}2" ;;
+  esac
+  # not /mnt: that is archinstall's install root, and the Ventoy disk once
+  # wanted to live there too. Three things on one mount point wrote files to
+  # the wrong device. Use a private mount point.
+  local ROOTM=/tmp/doubao-target
+  # 用户家目录：中文环境那一段（1136 行起）就要用，跟后面 CLI 搬运段共用一份。
+  # 以前只在 CLI 段定义，set -u 一撞就整段静默退出（status=1，屏幕卡 12/13）。
+  local USERH=/home/arch
+  mkdir -p "$ROOTM"
+  if ! mount -o subvol=@ "$part" "$ROOTM" 2>/dev/null; then
+    # 挂不上 = 一样都没搬。以前这里 warn 一句就 return 0，主流程照样打 DONE，
+    # 用户重启进的是"什么都没带"的系统。同一个洞，按必需项记。
+    mount "$part" "$ROOTM" 2>/dev/null || { need_fail "stage_bundle:mount" "cannot mount $part on $ROOTM"; return 0; }
+  fi
+  # 一进来先量一次"归属状态"：清掉上一轮的缺项计数，免得沿用上一台机器的结论。
+  BUNDLE_OK=1
+  BUNDLE_MISSING=()
+  # 下面这几样是"目标机能不能起来"的必需产物：失败必须当场 warn 上屏、落
+  # last-error.txt（need_* 的契约），不能再 `|| true` 混成"界面说装好了"。
+  need_run "probe.sh" install -Dm755 /usr/local/lib/dorch/probe.sh "$ROOTM"/usr/local/lib/dorch/probe.sh
+  need_file "probe.sh" "$ROOTM"/usr/local/lib/dorch/probe.sh
+  # 目标系统同样不搬 CLI：只落同一个壳，首次运行时从 npm 拉（钉版本）。
+  need_run "doubao-shim" install -Dm755 /usr/local/bin/doubao "$ROOTM"/usr/local/bin/doubao
+  need_file "doubao-shim" "$ROOTM"/usr/local/bin/doubao
+  # 首启要有界面 + 一个会自己出码的东西。这两样以前是手工往目标盘塞的
+  # （/etc/systemd/system/dorch-ui.service 就是手写的），换一块新盘就漏，
+  # 表现成"开机到 lvgl 卡在等待官方 CLI 生成二维码…"。现在归构建链。
+  local PV=/run/ventoy/DORCH
+  # 真 U 盘上这两条路径是同一个地方；迭代期脚本从 9p 走，盘上那份是旧的。
+  # 拿错会静默装一个旧 dorch-ui 进目标盘（实测 md5 对不上，装完目标机 UI 起不来）。
+  [ -d /run/payload/DORCH ] && PV=/run/payload/DORCH
+  if [ "$DESKTOP_CHOICE" = none ]; then
+    # 无桌面：老逻辑，目标机首启靠 tty9 自绘界面扫码。四件产物缺一件，
+    # 目标机就是黑屏或无限重启（实测 61 次），所以全部按必需项核对。
+    need_run "dorch-ui-bin" install -Dm755 "$PV"/dorch-ui "$ROOTM"/usr/local/bin/dorch-ui
+    need_file "dorch-ui-bin" "$ROOTM"/usr/local/bin/dorch-ui
+    need_run "firstboot-login" install -Dm755 "$PV"/firstboot-login "$ROOTM"/usr/local/lib/dorch/firstboot-login
+    need_file "firstboot-login" "$ROOTM"/usr/local/lib/dorch/firstboot-login
+    need_run "dorch-ui.service" install -Dm644 "$PV"/dorch-ui.service "$ROOTM"/etc/systemd/system/dorch-ui.service
+    need_run "dorch-firstboot.service" install -Dm644 "$PV"/dorch-firstboot.service "$ROOTM"/etc/systemd/system/dorch-firstboot.service
+    need_file "dorch-ui.service" "$ROOTM"/etc/systemd/system/dorch-ui.service
+    need_file "dorch-firstboot.service" "$ROOTM"/etc/systemd/system/dorch-firstboot.service
+    # 直接建 wants 链接，不依赖目标系统里的 systemctl —— live 里没有它的 dbus。
+    install -d "$ROOTM"/etc/systemd/system/multi-user.target.wants
+    ln -sfn /etc/systemd/system/dorch-ui.service \
+      "$ROOTM"/etc/systemd/system/multi-user.target.wants/dorch-ui.service \
+      || need_fail "wants:dorch-ui" "ln -sfn failed"
+    ln -sfn /etc/systemd/system/dorch-firstboot.service \
+      "$ROOTM"/etc/systemd/system/multi-user.target.wants/dorch-firstboot.service \
+      || need_fail "wants:dorch-firstboot" "ln -sfn failed"
+  else
+    # 带桌面：首启交给 sddm/lightdm。tty9 的 lvgl 在这里是多余的，
+    # 还会抢 getty@tty1 —— 不搬二进制、不建 wants 链接（实测目标盘起 lvgl 就卡死）。
+    say "desktop=$DESKTOP_CHOICE: skip lvgl first-boot units on target"
+    if [ -e "$ROOTM"/etc/systemd/system/multi-user.target.wants/dorch-ui.service ]; then
+      rm -f "$ROOTM"/etc/systemd/system/multi-user.target.wants/dorch-ui.service \
+            "$ROOTM"/etc/systemd/system/multi-user.target.wants/dorch-firstboot.service 2>/dev/null || true
+    fi
+    # 输入法环境变量：darch 那三条 + INPUT_METHOD。archinstall 不写这个文件。
+    if [ ! -f "$ROOTM"/etc/environment ] || ! grep -q 'GTK_IM_MODULE' "$ROOTM"/etc/environment 2>/dev/null; then
+      { [ -f "$ROOTM"/etc/environment ] && cat "$ROOTM"/etc/environment; } > /tmp/env.new 2>/dev/null || : > /tmp/env.new
+      printf 'GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nINPUT_METHOD=fcitx\n' >> /tmp/env.new
+      install -Dm644 /tmp/env.new "$ROOTM"/etc/environment 2>>"$LOG" || warn "cannot write /etc/environment"
+      rm -f /tmp/env.new
+    fi
+    # 中文：locale.conf 给 zh_CN.UTF-8（见本段末尾），这里补齐让中文能生效、
+    # 能打出来的三件事。少一条，进桌面就是"没有中文"或"打不出中文"：
+    #   1) locale.gen 里 zh_CN.UTF-8 没生成 → KDE 切中文会静默退回 C
+    #   2) 没有 plasma-localerc → 格式（日期/数字）不跟中文
+    #   3) fcitx5 没自启 → 打不出中文
+    if [ -f "$ROOTM"/etc/locale.gen ]; then
+      need_run "locale.gen:en_US" sed -i -E 's/^#?[[:space:]]*(en_US\.UTF-8 UTF-8)/\1/' "$ROOTM"/etc/locale.gen
+      need_run "locale.gen:zh_CN" sed -i -E 's/^#?[[:space:]]*(zh_CN\.UTF-8 UTF-8)/\1/' "$ROOTM"/etc/locale.gen
+    else
+      need_fail "locale.gen" "$ROOTM/etc/locale.gen missing"
+    fi
+    install -d "$ROOTM$USERH/.config/autostart" 2>>"$LOG" || true
+    cat > "$ROOTM$USERH/.config/plasma-localerc" <<'PLEOF'
+[Formats]
+LANG=zh_CN.UTF-8
+
+[Translations]
+LANGUAGE=zh_CN:en_US
+PLEOF
+    need_file "plasma-localerc" "$ROOTM$USERH/.config/plasma-localerc"
+    # KWin 的 Wayland 输入法前端：不指定的话 fcitx5 每次登录都弹"Wayland 诊断"，
+    # 而且原生 Wayland 程序走不到输入法（只有 XWayland 能用）。这条就是那个弹窗
+    # 里让你去"系统设置 > 虚拟键盘"选的那一项，装的时候直接写好，用户不用点。
+    # 写不进去 = 首登还会弹那个窗，属于"说好了没做到"，按必需项记。
+    if [ -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
+      printf '[Wayland]\nInputMethod=/usr/share/applications/org.fcitx.Fcitx5.desktop\n' \
+        > "$ROOTM$USERH/.config/kwinrc" 2>>"$LOG" || need_fail "kwinrc:InputMethod" "$ROOTM$USERH/.config/kwinrc"
+    fi
+    # KDE 首次启动的欢迎页在装完的机器上只是噪音，藏掉
+    printf '[Desktop Entry]\nType=Application\nHidden=true\nName=plasma-welcome\n' \
+      > "$ROOTM$USERH/.config/autostart/org.kde.plasma-welcome.desktop" 2>>"$LOG" || true
+    # fcitx5 自启：.desktop 从包里拷，Exec/Hidden 覆写成确定的
+    if [ -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
+      cp -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop \
+            "$ROOTM$USERH/.config/autostart/" 2>>"$LOG" || true
+    fi
+    printf '[Desktop Entry]\nType=Application\nExec=/usr/bin/fcitx5\nName=Fcitx5\nHidden=false\nX-GNOME-Autostart-enabled=true\n' \
+      > "$ROOTM$USERH/.config/autostart/org.fcitx.Fcitx5.desktop" 2>>"$LOG" || true
+    need_file "fcitx5-autostart" "$ROOTM$USERH/.config/autostart/org.fcitx.Fcitx5.desktop"
+    # 默认输入法组：键盘 + 拼音（fcitx5-chinese-addons 提供）
+    install -d "$ROOTM$USERH/.config/fcitx5" 2>>"$LOG" || true
+    cat > "$ROOTM$USERH/.config/fcitx5/profile" <<'FCEOF'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+FCEOF
+    need_file "fcitx5-profile" "$ROOTM$USERH/.config/fcitx5/profile"
+    # 家目录属主不在这里做了：chown 的时机永远比"建目录"慢半步（ksecretd 崩溃
+    # 就是这么来的）。所有写家目录的步骤结束后，在 stage_bundle 末尾统一做一次。
+    # locale-gen 只能在目标系统里跑（生成 /usr/lib/locale/locale-archive）
+    chroot "$ROOTM" locale-gen 2>>"$LOG" || need_fail "locale-gen" "chroot locale-gen failed"
+    if chroot "$ROOTM" locale -a 2>/dev/null | grep -qi '^zh_CN.utf8'; then
+      ok "zh_CN.UTF-8 generated"
+    else
+      need_fail "zh_CN.UTF-8" "locale -a shows no zh_CN.utf8"
+    fi
+  fi
+  # /etc/locale.conf 只写 LANG，且必须是 zh_CN.UTF-8。
+  # 之前这里写的是 LANG=C.UTF-8 + LC_MESSAGES=C.UTF-8，桌面就只剩 xdg 分类
+  # 是中文、Kicker 全英文：gettext 取消息语言的优先级是 LC_ALL > LC_MESSAGES
+  # > LANG，那个 LC_MESSAGES=C.UTF-8 把 LANG 顶掉了，KDE 拿到 C 就全英文；
+  # plasma-localerc / kdeglobals / environment.d / plasma-workspace/env 都改不动
+  # 它（四种都实测过）。改成本机（同一套 Plasma 6.8.4）在用的写法
+  # `LANG=zh_CN.UTF-8`、不给 LC_MESSAGES 之后，Kicker 全中文。
+  # 代价：纯文本 TTY 没有 CJK 字形，中文报错会缺字；桌面是主路径，认这个代价。
+  printf 'LANG=zh_CN.UTF-8\n' > "$ROOTM"/etc/locale.conf 2>>"$LOG" || true
+  need_file "locale.conf" "$ROOTM"/etc/locale.conf
+  need_run "dorch-config.json" install -Dm644 "$RUN/archinstall.json" "$ROOTM"/var/log/dorch-config.json
+  need_file "dorch-config.json" "$ROOTM"/var/log/dorch-config.json
+  # 写系统盘之后必须 sync。这轮三次"文件 0 字节"（service 变空、install 变空、
+  # systemd 报 203 EXEC）都是同一件事：页缓存没落盘就复位，文件成了空壳。
+  # ---- 把 live 里这一版 CLI 搬进新系统 -----------------------------------
+  # 用户在安装盘上把 CLI 下好并跑到最新版了。装完直接搬这一份，进 KDE 不用再下 244M。
+  # 登录态不搬（设备身份 + OSCrypt 机器绑定，见下方「登录态不继承」注释），首启出码现扫。
+  local CLIOPT=/opt/doubao-cli
+  local PKGLIB=/run/doubao/lib/node_modules/@bytedance/doubao-cli
+  local RTAPP=/run/doubao/.local/share/doubao_cli/app/current
+  local CLI_VER=""
+  [ -f "$RUN/cli-version.txt" ] && CLI_VER=$(head -1 "$RUN/cli-version.txt" 2>/dev/null)
+  if [ -d "$PKGLIB" ] && [ -d "$RTAPP" ]; then
+    ui_prog "把 CLI 一起带进新系统" "安装盘上这份 ${CLI_VER:-CLI} 直接搬过去，进系统不用重新下载。" -1 "复制中"
+    mkdir -p "$ROOTM$CLIOPT/data" 2>>"$LOG" || true
+    rm -rf "$ROOTM$CLIOPT/lib" 2>/dev/null || true
+    need_run "cli-lib" cp -a /run/doubao/lib "$ROOTM$CLIOPT/"
+    rm -rf "$ROOTM$CLIOPT/data/doubao_cli" 2>/dev/null || true
+    need_run "cli-runtime" cp -a /run/doubao/.local/share/doubao_cli "$ROOTM$CLIOPT/data/"
+    need_file "cli-lib" "$ROOTM$CLIOPT/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs"
+    need_file "cli-runtime" "$ROOTM$CLIOPT/data/doubao_cli"
+    printf '%s\n' "${CLI_VER:-unknown}" > "$ROOTM$CLIOPT/VERSION" 2>/dev/null || true
+    install -d "$ROOTM"/usr/local/bin
+    cat > "$ROOTM"/usr/local/bin/doubao <<'SH'
+#!/bin/sh
+# dorch: 直接用安装盘上搬过来的那一版 CLI（/opt/doubao-cli），不再重下载。
+# 运行期数据按用户软链到 /opt，磁盘只占一份。
+CLI=/opt/doubao-cli
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+if [ ! -e "$XDG_DATA_HOME/doubao_cli" ] && [ -d "$CLI/data/doubao_cli" ]; then
+  mkdir -p "$XDG_DATA_HOME" 2>/dev/null || true
+  ln -sfn "$CLI/data/doubao_cli" "$XDG_DATA_HOME/doubao_cli" 2>/dev/null || true
+fi
+exec node "$CLI/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs" "$@"
+SH
+    chmod 755 "$ROOTM"/usr/local/bin/doubao 2>/dev/null || need_fail "doubao-shim:mode" "chmod 755 failed"
+    need_file "doubao-shim" "$ROOTM"/usr/local/bin/doubao
+    ok "CLI ${CLI_VER:-?} carried (no re-download on first boot)"
+  else
+    warn "no live CLI to carry; target keeps the on-demand shell"
+  fi
+  # 命令名仍是 doubao（第三方二进制固有名）；给目标机补一条 dorch 别名。
+  if [ -e "$ROOTM"/usr/local/bin/doubao ]; then
+    ln -sfn /usr/local/bin/doubao "$ROOTM"/usr/local/bin/dorch 2>>"$LOG" \
+      || need_fail "dorch-alias" "$ROOTM/usr/local/bin/dorch"
+  fi
+
+  # ---- 登录态不继承：设备身份 + OSCrypt 都是机器绑定的，复制文件没用 ----
+  # 结论（2026-12-22，逆向 CLI 2.41.1 native 二进制得出）：登录态 = session/account
+  # + OSCrypt 密钥 + device identity 三层。device identity 由 PcUuid（/etc/machine-id
+  # + 主板序列号）派生且要向 DeviceService 注册；OSCrypt 密钥绑 keyring/SecretService。
+  # 换机器后 machine-id 变了、keyring 没了，搬过去的文件解不开也过不了服务端校验，
+  # 强行搬 machine-id 等于绕风控（违背合规第 5 条）。所以只搬 CLI 运行时，不搬登录态；
+  # 首启由 firstboot-login 出码现扫。详见 README「凭证继承为什么不继承」。
+  # 家目录的软链仍要建——它是 CLI 运行时（app/current、logs）的落点，不是给凭证用的。
+  install -d "$ROOTM$USERH/.local/share" 2>>"$LOG" || need_fail "home:.local/share" "$ROOTM$USERH/.local/share"
+  # ~/.local 与 ~/.local/share 是 **在这里** 由 root 建出来的。属主统一在末尾
+  # 一次 chown -R 收口（见下面「属主收口」），不再这里补一刀、那里补一刀。
+  if [ ! -L "$ROOTM$USERH/.local/share/doubao_cli" ]; then
+    rm -rf "$ROOTM$USERH/.local/share/doubao_cli" 2>/dev/null || true
+    ln -sfn "$CLIOPT/data/doubao_cli" "$ROOTM$USERH/.local/share/doubao_cli" 2>>"$LOG" \
+      || need_fail "home:doubao_cli-link" "$ROOTM$USERH/.local/share/doubao_cli"
+  fi
+
+  # ---- 这台机器的记忆：装了什么、怎么装的、跑哪版 CLI ------------------
+  local MEMD=/var/lib/doubao/machine
+  need_run "machine:dir" install -d "$ROOTM$MEMD"
+  for f in probe.json archinstall.json cli-version.txt last-error.txt seal-verify.txt; do
+    [ -f "$RUN/$f" ] && cp -f "$RUN/$f" "$ROOTM$MEMD/$f" 2>/dev/null
+  done
+  python3 - "$ROOTM$MEMD" "$RUN" "$DESKTOP_NAME" <<'PY' >>"$LOG" 2>&1 || need_fail "machine:SUMMARY.md" "python writer failed"
+import json, os, sys, datetime
+memd, run = sys.argv[1], sys.argv[2]
+DESKTOP_NAME = sys.argv[3] if len(sys.argv) > 3 else "none"
+cfg = {}
+try:
+    cfg = json.load(open(os.path.join(run, "archinstall.json")))
+except Exception:
+    pass
+ver = ""
+try:
+    ver = open(os.path.join(run, "cli-version.txt")).read().strip()
+except Exception:
+    pass
+pk = cfg.get("packages") or []
+L = []
+L.append("# 这台机器是怎么装出来的\n")
+L.append("装的时间：%s" % datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+L.append("装法：dorch（AI 起草 archinstall 配置，图形界面全程陪同）")
+L.append("装的系统：Arch Linux，桌面 %s" % DESKTOP_NAME)
+L.append("磁盘方案：同目录的 archinstall.json（分区、文件系统、引导）")
+if ver:
+    L.append("doubao CLI 版本：%s（安装盘上那一版直接搬过来的，不是首启重下的）" % ver)
+if pk:
+    L.append("\n## 装了这些包（%d 个）\n" % len(pk))
+    L.append("```")
+    for i in range(0, len(pk), 6):
+        L.append(" ".join(pk[i:i + 6]))
+    L.append("```")
+L.append("\n## 以后想让 AI 接着帮你弄\n")
+L.append("把这个目录告诉 doubao 就行：/var/lib/doubao/machine/")
+L.append("里面有：probe.json（硬件）、archinstall.json（分区与包）、cli-version.txt。")
+open(os.path.join(memd, "SUMMARY.md"), "w").write("\n".join(L) + "\n")
+print("machine memory written:", memd)
+PY
+  need_file "machine:SUMMARY.md" "$ROOTM$MEMD/SUMMARY.md"
+  install -d "$ROOTM$USERH/.local/share/doubao" 2>>"$LOG" || true
+  ln -sfn /var/lib/doubao/machine "$ROOTM$USERH/.local/share/doubao/machine" 2>/dev/null \
+    || need_fail "home:machine-link" "$ROOTM$USERH/.local/share/doubao/machine"
+
+  # ---- 属主收口：全流程唯一一次 chown -R --------------------------------
+  # 顺序是硬约束：上面所有写家目录的步骤（含 root 建出来的 ~/.local、~/.local/share、
+  # 软链落点）都已经结束，这里一次 -R 把整棵家目录交给 1000。
+  # 以前分 4 处 chown，每一处都跑在"目录还没建出来"的那半拍上：ksecretd 首启
+  # 崩两次（pid 930/943，SIGABRT+core）的根因就是这个时机差。
+  # 失败不是可选增强：记 last-error，并且不再自称"装好了"。
+  if [ -d "$ROOTM$USERH" ]; then
+    chown -R 1000:1000 "$ROOTM$USERH" 2>>"$LOG" \
+      || need_fail "chown:home" "chown -R 1000:1000 $ROOTM$USERH failed"
+  fi
+  # /opt 下那份 CLI 运行时也要归 1000，否则首启 CLI 写不动自己的数据目录
+  if [ -d "$ROOTM$CLIOPT/data/doubao_cli" ]; then
+    chown -R 1000:1000 "$ROOTM$CLIOPT/data/doubao_cli" 2>>"$LOG" \
+      || need_fail "chown:cli-runtime" "$ROOTM$CLIOPT/data/doubao_cli"
+  fi
+
+  # ---- 收尾探针：不信任何一步的返回值，只认盘上真的有这些文件 ----------
+  # 这一步是"界面说装好了"和"盘上确实装好了"之间唯一的对照。
+  local f
+  for f in usr/local/lib/dorch/probe.sh usr/local/bin/doubao etc/locale.conf \
+           var/log/dorch-config.json var/lib/doubao/machine/SUMMARY.md; do
+    need_file "probe:$f" "$ROOTM/$f"
+  done
+  if [ "$DESKTOP_CHOICE" = none ]; then
+    for f in usr/local/bin/dorch-ui usr/local/lib/dorch/firstboot-login \
+             etc/systemd/system/dorch-ui.service \
+             etc/systemd/system/dorch-firstboot.service \
+             etc/systemd/system/multi-user.target.wants/dorch-ui.service \
+             etc/systemd/system/multi-user.target.wants/dorch-firstboot.service; do
+      need_file "probe:$f" "$ROOTM/$f"
+    done
+  fi
+
+  sync
+  umount "$ROOTM" 2>/dev/null || true
+  sync
+  if [ "$BUNDLE_OK" = 1 ]; then
+    ok "machine notes at /var/lib/doubao/machine/SUMMARY.md"
+    ok "target carries the live CLI, its runtime and this machine's install notes"
+    st staged 100 "ready to reboot"
+  else
+    # 缺必需产物时不许再说"装好了"：屏幕给数量，证据进 last-error（随 machine 进目标机）。
+    warn "bundle incomplete: ${#BUNDLE_MISSING[@]} required item(s) missing"
+    info "  evidence: $RUN/last-error.txt （装完也会在目标机 /var/lib/doubao/machine/）"
+    st staged 100 "incomplete: ${#BUNDLE_MISSING[@]} missing"
+  fi
+}
+
+# ---------------------------------------------------------------- main
+main() {
+  : > "$LOG"
+  # 上一次向导被杀掉重来时，/run 里还留着它的答案：新向导会当成"用户已经点了"，
+  # 一路自己跑过确认页（实测直接冲到"AI 在起草方案"）。开跑先清干净。
+  rm -f "$RUN/choice.answer" "$RUN/ui-answer" 2>/dev/null || true
+  # 单实例：两个向导同时跑，会抢同一份 answer 文件，屏幕来回跳、页面互相覆盖
+  # （实测 pkill 之后还残留一个在等答案）。只允许一个。
+  mkdir -p "$RUN" 2>/dev/null || true
+  exec 8>"$RUN/wizard.lock"
+  flock -n 8 2>/dev/null || { echo "another dorch-wizard is already running"; exit 1; }
+  command -v sb_init >/dev/null 2>&1 && sb_init
+  printf '\033[2J\033[H'
+  printf '  %sdorch%s   live installer\n' "$UI_INK" "$UI_Z"
+  printf '  AI-driven Arch Linux installer. archinstall is the engine;\n'
+  printf '  this console is the whole interface. tty2 (Ctrl+Alt+F2) is a root shell.\n'
+  printf '  the bottom line is live telemetry: if the heartbeat stops, the box is stuck.\n'
+
+  stage_entry
+  stage_network
+  ensure_mirrors
+  stage_readiness
+  stage_login
+  stage_probe
+  stage_pick_disk
+  stage_desktop
+  stage_plan
+  stage_review
+  stage_password
+  stage_dryrun
+  stage_install
+  stage_bundle
+
+  local a
+
+  blank
+  # 结束也留在界面上：成功给"重启/关机"，失败给"重启再来/关机"。
+  # 上一版这里 read 一行，等于把用户赶回命令行——那正是要消灭的东西。
+  if [ "${INSTALL_OK:-0}" = 1 ]; then
+    printf '  DONE.\n'
+    info "config archived at /var/log/dorch-config.json in the new system"
+    # 系统写进去了 ≠ 该带的产物都带齐了。缺项在这里再点名一次，别让用户
+    # 带着"装好了"的印象去首启一个缺 probe/缺 unit 的系统。
+    if [ "${BUNDLE_OK:-1}" != 1 ]; then
+      warn "installed, but bundle incomplete: ${#BUNDLE_MISSING[@]} required item(s) missing"
+      info "  evidence: /var/lib/doubao/machine/last-error.txt in the new system"
+    fi
+    st reboot 100 "install finished"
+    # 完成页唯一要用户做的事：把安装盘拔了再重启。上一版把这句删成"系统已写入"，
+    # 结果真机/虚拟机重启又回到 Ventoy Live 的 03/13——前面装的像白演。
+    a=$(ui_list "安装完成，请拔掉 U 盘后重启" \
+          "系统已写入 $TARGET。拔掉安装盘，再按下面的按钮重启；不拔就会又进安装器。" \
+          "已经拔掉，重启" "关机") || a=2
+    if [ "$a" = 1 ]; then
+      ui_prog "正在重启" "下次开机从硬盘里的新系统启动。" 100 "准备重启"
+      prefer_disk_boot
+      sync; sleep 2; reboot
+    fi
+    ui_prog "正在关机" "关机中。" 100 "关机中"
+    sync; sleep 1; poweroff
+  else
+    printf '  NOT INSTALLED.\n'
+    info "the live system still works; the disk may be half written"
+    tail -60 "$LOG" > "$RUN/last-error.txt" 2>/dev/null || true
+    st failed 0 "install failed"
+    a=$(ui_list "没装成" "盘上可能有半成品。原因记在 last-error.txt。"       "重启，再来一次" "关机") || a=2
+    if [ "$a" = 1 ]; then sync; sleep 1; reboot; fi
+    ui_prog "正在关机" "关机中。" 100 "关机中"
+    sync; sleep 1; poweroff
+  fi
+}
+
+# 单测要 source 这个文件取函数（test_prefer_disk_boot.sh），所以入口留一个口子。
+# 默认行为不变：不是显式 source-only 就跑主流程。
+[ "${DORCH_WIZARD_SOURCE_ONLY:-0}" = 1 ] || main "$@"

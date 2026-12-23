@@ -1,0 +1,24 @@
+iso/
+build/
+*.iso
+*.rejected.json
+*.hw.json
+plan.json
+archinstall.json
+config.json
+__pycache__/
+
+# 打进镜像的 CLI 运行时二进制（体积大，不入库）
+profile/airootfs/usr/local/bin/doubao
+profile/airootfs/usr/local/lib/dorch/
+profile/airootfs/usr/local/lib/dorch/app/
+runtime/
+
+# Ventoy payload 是 scripts/make-ventoy-payload.sh 的生成物，不入库
+payload/ventoy/DORCH/
+# 早期生成目录（旧名），误入库过，已摘除；留在盘上也不入库
+payload/ventoy/DOUBAO*/
+
+# 构建产物与用户自备运行时：不进仓库
+runtime/
+payload/ventoy/DORCH/

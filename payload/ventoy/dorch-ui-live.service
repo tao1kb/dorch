@@ -1,0 +1,17 @@
+[Unit]
+Description=dorch lvgl front end (with watchdog)
+# 必须早于向导可用；向导只是往 /run/dorch/ui-* 写文件，界面自己轮询。
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/dorch-ui-watch
+# 界面进程崩过一次（实测 rc=139）：没有这条，framebuffer 停在最后一帧，
+# 用户看到的就是"死机"，而安装其实还在跑。
+Restart=always
+RestartSec=1
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

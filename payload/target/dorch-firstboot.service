@@ -1,0 +1,16 @@
+[Unit]
+Description=dorch first-boot sign-in (QR rendered by the lvgl screen)
+# 和 UI 并行：UI 起来先显示"等待二维码"，本单元把 /tmp/qr.png 放好，UI 自己刷出来。
+Wants=network-online.target dorch-ui.service
+After=network-online.target dorch-ui.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=HOME=/root
+Environment=LANG=C.UTF-8
+Environment=LC_MESSAGES=C.UTF-8
+ExecStart=/usr/local/lib/dorch/firstboot-login
+
+[Install]
+WantedBy=multi-user.target

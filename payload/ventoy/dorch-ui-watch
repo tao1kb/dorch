@@ -1,0 +1,18 @@
+#!/bin/sh
+# dorch-ui 的看门狗。
+#
+# 实测过一次：界面进程死了，framebuffer 上只剩最后一帧 —— 心跳不动、页码不动，
+# 用户看到的就是"死机"。写盘/装包可能还要跑十几分钟，界面绝不能悄悄消失。
+# 这里每 1 秒确认一次，死了就原地拉起来；重画的页面完全由 /run/dorch/ui-*
+# 决定，所以重启界面不丢状态。
+LOG=/tmp/ui-watch.log
+: > "$LOG" 2>/dev/null || true
+
+while :; do
+  if ! pgrep -x dorch-ui >/dev/null 2>&1; then
+    printf '[%s] dorch-ui gone; restarting\n' "$(date +%T)" >> "$LOG"
+    /usr/local/bin/dorch-ui >>/tmp/ui.log 2>&1
+    printf '[%s] dorch-ui exited rc=%s\n' "$(date +%T)" "$?" >> "$LOG"
+  fi
+  sleep 1
+done
