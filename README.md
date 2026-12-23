@@ -197,6 +197,11 @@ archinstall --config archinstall.json --creds creds.json
 | 首启扫码闭环 | ⚠️ QMP / HMP / VNC 键盘注入全都失败过，扫码是**人工值守真验**，不宣称全自动 |
 | CLI 风控 | ⚠️ 曾遇 `Access denied`、设备 ID 变化、`login_required`；风控期间由作者用 CodeBuddy 继续本地验证，衍生品是独立仓 **cbrch**，本仓运行时定位不变 |
 
+> **2026-12-23 起引擎换了。** 本项目已从"豆包 CLI"切到**单引擎 qianwen CLI**（现场从 npm 拉，
+> 约 7 MiB 下载 / 25 MiB 落盘），登录走 `qianwen auth login --init-only` 的 device flow，
+> 二维码由 `payload/ventoy/qrgen.js` 生成。下面这一节写于 dorch 时期、用的是 doubao CLI，
+> **保留作证据记录，不代表当前实现**；当前口径见 `docs/ENGINES.md`。
+
 ## 目标系统首启登录（三步自动跑，扫码那一下要人）
 
 > 适用范围：**选择「保持命令行」的机器**。选了桌面（KDE / GNOME / Xfce4）的机器不进这条链，装完直接由 `sddm` / `lightdm` 接管登录。
@@ -285,7 +290,7 @@ qorch/
 ├── runtime/             CLI 运行时（第三方二进制，不入库，由你自备）
 ├── scripts/
 │   ├── build.sh             mkarchiso 构建（形态 C）
-│   ├── bundle-qorch.sh      把 CLI 运行时打成 runtime/app
+│   ├── bundle-qorch.sh      已作废（qorch 不内置 CLI，调用即报错说明原因）
 │   └── make-ventoy-payload.sh  组装 U 盘 payload，可选写进 FAT 镜像
 ├── tests/               validate 单测 + zh-verify 只读断言
 └── docs/                审计、流程、踩坑、验收清单、视觉规范

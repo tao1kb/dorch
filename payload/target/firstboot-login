@@ -8,30 +8,40 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 # 每 300ms 轮询 /tmp/qr.png。所以这里只做一件事：没登录就出码，把 PNG 放到
 # /tmp/qr.png，剩下的交给 lvgl 画。
 #
+# 出码方式和 live 一致：qianwen 只给 verification_url，qrgen.js 用 qrcode-generator
+# 出矩阵 + 手写 PNG。
+#
 # 不阻塞系统：无网/出码失败只写原因和状态，退出码不拖到 systemd 失败循环，
 # 用户随时可以 systemctl restart qorch-firstboot 重试。
 set -u
 LOG=/var/log/qorch-firstboot.log
 QR=/tmp/qr.png
+QRGEN=/usr/local/bin/qrgen.js
+CLI=/usr/local/bin/qianwen
+[ -x "$CLI" ] || CLI=/opt/qianwen-cli/node_modules/.bin/qianwen
+QRGEN_LIB=/opt/qianwen-cli/node_modules/qrcode-generator
 mkdir -p /run/qorch
 : > /tmp/qr.txt 2>/dev/null || true
 
 say() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
-state() { printf '%s\n' "$1" > /tmp/doubao-login-state 2>/dev/null || true; }
+state() { printf '%s\n' "$1" > /tmp/qorch-login-state 2>/dev/null || true; }
 
 online() { ip route get 1.1.1.1 >/dev/null 2>&1; }
 signed_in() {
-  # 登录态不随安装继承（device identity 绑 machine-id + OSCrypt 绑 keyring），
-  # 首启正常都要现扫一次码。这里仍以目标用户身份先问一次：
+  # 登录态不随安装继承（凭据绑钥匙串/机器），首启正常都要现扫一次码。
   # 用户若在系统里自己登录过（或 restart 过本服务），就不该再让他扫一遍。
-  #
-  # 判据必须是退出码，不能 grep 文案：CLI 在找不到凭据目录时照样打印
-  # "登录成功，账号已通过验证 / 用户 ID"，那是假成功（docs/live-pitfalls.md 第 15 条）。
-  # 有 HOME、没凭据 → rc=4 (login_required)；没 HOME → rc=0，正是这里踩过的坑。
+  # 判据只认 JSON 的 authenticated 字段：文档明确不要用退出码。
+  _chk() {
+    HOME="$1" timeout 15 "$2" auth status --format json 2>/dev/null | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(1)
+sys.exit(0 if d.get("authenticated") is True else 1)' 2>/dev/null
+  }
   if id arch >/dev/null 2>&1; then
-    timeout 15 runuser -u arch -- env HOME=/home/arch doubao auth status >/dev/null 2>&1 && return 0
+    _chk /home/arch "$CLI" && return 0
   fi
-  HOME=/root timeout 15 doubao auth status >/dev/null 2>&1
+  _chk /root "$CLI"
 }
 
 : > "$LOG"
@@ -57,42 +67,46 @@ if signed_in; then
   exit 0
 fi
 
-# 2. 出码。CLI 自己把 PNG 路径打在 QR_IMAGE= 那行。
-say "doubao login --qr=png"
-setsid doubao login --qr=png > /tmp/qr.txt 2>&1 </dev/null &
-i=0
-while [ "$i" -lt 60 ]; do
-  grep -q '\.png' /tmp/qr.txt 2>/dev/null && break
-  i=$((i + 1))
-  sleep 0.5
-done
-path=$(grep -oE '/[^[:space:]]+\.png' /tmp/qr.txt | head -1)
-if [ -z "$path" ]; then
-  # CLI 输出恒中文（实测 LC_ALL=C.UTF-8 也有非 ASCII），只进文件，不进 journal。
-  say "no qr png from the CLI; raw CLI output kept at /tmp/qr.txt"
-  sed -n '1,3p' /tmp/qr.txt >>/var/log/qorch-firstboot.log 2>/dev/null || true
+# 2. 出码：init-only 拿 URL → qrgen.js 画 PNG（CLI 自己不出图）。
+say "qianwen auth login --init-only"
+url=$(timeout 40 "$CLI" auth login --init-only --format json 2>/tmp/qr.txt \
+  | python3 -c '
+import json,sys
+try:
+    ev=json.load(sys.stdin)["events"]
+    print([e["verification_url"] for e in ev if e.get("event")=="device_code"][0])
+except Exception: sys.exit(1)')
+if [ -z "${url:-}" ]; then
+  say "no verification_url from the CLI; raw output kept at /tmp/qr.txt"
+  sed -n '1,3p' /tmp/qr.txt >> "$LOG" 2>/dev/null || true
   state "no-qr"
   exit 1
 fi
-install -m600 "$path" "$QR" 2>/dev/null || cp -f "$path" "$QR"
-chmod 600 "$QR" 2>/dev/null || true
-say "qr ready: $path -> $QR ($(stat -c%s "$QR" 2>/dev/null) bytes)"
-
-# 3. 等扫码。CLI 进程退出才算终态（它活着时 auth status 会给假成功）。
-i=0
-while [ "$i" -lt 300 ]; do
-  pgrep -f 'doubao login' >/dev/null 2>&1 || break
-  i=$((i + 1))
-  sleep 1
-done
-sleep 1
-rm -f "$QR"
-
-if signed_in; then
-  say "signed in"
-  state "signed-in"
-  exit 0
+if ! QRGEN_LIB="$QRGEN_LIB" node "$QRGEN" "$url" "$QR" 8 >> "$LOG" 2>&1; then
+  say "qrgen failed"
+  state "no-qr"
+  exit 1
 fi
+chmod 600 "$QR" 2>/dev/null || true
+say "qr ready: $QR ($(stat -c%s "$QR" 2>/dev/null) bytes)"
+
+# 3. 等扫码：后台 complete 轮询，前台每 2s 看一次登录态（不走退出码）。
+timeout 320 "$CLI" auth login --complete --timeout 300 >> "$LOG" 2>&1 &
+CPID=$!
+i=0
+while [ "$i" -lt 160 ]; do
+  if signed_in; then
+    kill "$CPID" 2>/dev/null || true
+    rm -f "$QR"
+    say "signed in"
+    state "signed-in"
+    exit 0
+  fi
+  i=$((i + 2))
+  sleep 2
+done
+kill "$CPID" 2>/dev/null || true
+rm -f "$QR"
 say "not signed in; retry: systemctl restart qorch-firstboot"
 state "not-signed-in"
 exit 1

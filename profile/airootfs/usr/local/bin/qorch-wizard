@@ -6,7 +6,7 @@
 # archinstall is the engine behind it -- its output goes to the log, never to
 # the screen, so the user only ever sees this conversation.
 set -uo pipefail
-# systemd service 不给 HOME；doubao CLI 靠它找凭据目录，缺了行为不可预期
+# systemd service 不给 HOME；qianwen CLI 靠它找配置目录，缺了行为不可预期
 : "${HOME:=/root}"; export HOME
 # 双语契约：TTY/日志一律英文。C.UTF-8 保留 UTF-8 语义（中文路径不炸），
 # 但 gettext/systemd 消息走英文。第三方 CLI 无视 locale，它的中文只进日志。
@@ -18,20 +18,19 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 # /run/qorch 是 live 里的运行目录；单测要把整段逻辑搬到临时目录里跑，
 # 才留这个覆盖口（tests/test_prefer_disk_boot.sh）。
 RUN=${QORCH_RUN_DIR:-/run/qorch}
-# CLI 的凭据和运行时都在 live 自己的 HOME 里（login.sh 用 /run/doubao 登录），
+# CLI 的凭据和运行时都在 live 自己的 HOME 里（pull-engines.sh 装进 /run/qorch/engines），
 # 向导默认 HOME=/root 就会查不到登录态，明明扫过码还当没登录，反复拉二维码——
 # 用户看到的正是"扫完了页面卡住"。所有 CLI 调用统一走这个包装。
+QENG=${QENG:-/run/qorch/engines/qianwen}
 cli() {
-  HOME=/run/doubao XDG_DATA_HOME=/run/doubao/.local/share \
-  XDG_CONFIG_HOME=/run/doubao/.config XDG_CACHE_HOME=/run/doubao/.cache \
-  doubao "$@"
+  HOME=$QENG XDG_CONFIG_HOME=$QENG/.config XDG_CACHE_HOME=$QENG/.cache \
+  "$QENG/node_modules/.bin/qianwen" "$@"
 }
 # 注意：timeout 只能执行外部命令，`timeout 10 cli ...` 会直接 rc=127
 # （实测把登录态判成"没登录"，于是明明扫过码还在拉二维码）。超时写在里面。
 cli_auth_status() {
-  HOME=/run/doubao XDG_DATA_HOME=/run/doubao/.local/share \
-  XDG_CONFIG_HOME=/run/doubao/.config XDG_CACHE_HOME=/run/doubao/.cache \
-  timeout 10 doubao auth status 2>&1
+  HOME=$QENG XDG_CONFIG_HOME=$QENG/.config XDG_CACHE_HOME=$QENG/.cache \
+  timeout 10 "$QENG/node_modules/.bin/qianwen" auth status --format json 2>&1
 }
 LOG=$RUN/wizard.log
 # set -u 撞到未定义变量时 bash 直接 status=1 退出，屏幕停在上一步、日志一个字不写——
@@ -95,7 +94,7 @@ blank(){ printf '\n'; }
 
 # ---- bundle 契约：必需产物 vs 可选增强 -------------------------------------
 # stage_bundle 里过去一律 `|| true`：欢迎页、fcitx 小文件这类"可选增强"吞错没问题，
-# 但 probe.sh / doubao 壳 / systemd unit / locale.conf 这些**必需产物**吞错之后，
+# 但 probe.sh / qianwen 壳 / systemd unit / locale.conf 这些**必需产物**吞错之后，
 # 界面照样打 "ready to reboot"，目标机起来是空的——正是 README 列的那类老坑。
 # 现在必需项走 need_*：当场 warn 上屏、追加进 last-error.txt、把 BUNDLE_OK 置 0，
 # 结尾不再自称"装好了"。可选增强保持 `|| true`，不刷屏。
@@ -274,12 +273,12 @@ ui_pct() {  # pct [line] -- 只写文件，不重建页面（重建会闪）
   printf '%s' "${2:-}" > "$RUN/ui-line"
 }
 
-# 瀑布流只放"正在干什么"的事：npm 装包、doubao login、二维码这些是 CLI 自己的
+# 瀑布流只放"正在干什么"的事：npm 装包、qianwen auth login、二维码这些是 CLI 自己的
 # 家务事，用户看不懂也不需要看（他要看的是系统包在装什么）。这里统一滤掉。
 ui_stream_filter() {
   tr '\r' '\n' \
   | sed -E 's/\x1B\[[0-9;]*[A-Za-z]//g' \
-  | grep -viE 'doubao(-cli)?(@| |$)|npm (i|install|view|warn|notice)|registry\.|added [0-9]+ package|login_required|用户 ID|设备 ID|QR_IMAGE|qr#[0-9]+|qrcode\.png|sig=|Script (started|done)|^\s*$' \
+  | grep -viE 'qianwen(@| |$)|npm (i|install|view|warn|notice)|registry\.|added [0-9]+ package|AUTH_REQUIRED|auth_token|verification_url|device_code|qianwen-cli|用户 ID|设备 ID|QR_IMAGE|qr#[0-9]+|qrcode\.png|sig=|Script (started|done)|^\s*$' \
   | grep -avE '\[[#=<>.-]{4,}\]|Total \( *[0-9]+/[0-9]+\)|^downloading |[0-9.]+ (MiB|KiB|GiB|B) +[0-9.]+ (MiB|KiB|GiB|B)/s'
 }
 
@@ -331,11 +330,11 @@ ui_pass() {  # title sub -> 打印输入的文本
 # 一台机器一个 CLI 就够，多一个选择只是多一次误按和一块要维护的界面。
 stage_entry() {
   step "Entry"
-  ENTRY=doubao
+  ENTRY=qianwen
   # 这里是全程唯一一次"把屏幕交出去"：从那以后 UI 一直占着 tty9，
   # 后面每个 stage 只是换页，用户的视野里不再出现命令行。
   if ui_start; then
-    info "entry: doubao (single CLI); lvgl front end up"
+    info "entry: qianwen (single CLI); lvgl front end up"
   else
     warn "lvgl front end failed to start; console stays visible"
   fi
@@ -558,24 +557,31 @@ prefer_disk_boot() {
 }
 
 # ---------------------------------------------------------------- 2. login
-# doubao auth status returns 0 even when logged out (it just prints
-# login_required), and what it prints is Chinese, which a console cannot
-# render. Only a positive signal counts: a real session prints "用户 ID".
+# qianwen auth status --format json 的退出码不再代表是否登录（文档明确：读 authenticated 字段），
+# 而且它可能输出中文，控制台渲染不了。所以判据只有一条：JSON 里 authenticated == true。
+# 另外，设了 API Key 就等于已配置，不再要求扫码。
 logged_in() {
-  local o rc
+  if [ -n "${QIANWEN_API_KEY:-${DASHSCOPE_API_KEY:-}}" ]; then
+    printf '[%s] auth -> API key present\n' "$(date +%H:%M:%S)" >> "$LOG"
+    return 0
+  fi
   # 只要 login 进程还活着，auth status 就会报一个"登录成功"的中间态，
   # 进程一退出就没了。所以先要求登录进程已退出，再看终态。
-  if pgrep -f 'doubao login' >/dev/null 2>&1; then
+  if pgrep -f 'qianwen auth login' >/dev/null 2>&1; then
     printf '[%s] auth -> login process still running, not a final state\n' "$(date +%H:%M:%S)" >> "$LOG"
     return 1
   fi
-  o=$(cli_auth_status); rc=$?
-  printf '[%s] auth(rc=%s) -> %s\n' "$(date +%H:%M:%S)" "$rc" "$(printf %s "$o" | head -1)" >> "$LOG"
-  [ "$rc" -eq 0 ] || return 1
-  case "$o" in
-    *"用户 ID"*|*"User ID"*) return 0 ;;
-    *) return 1 ;;
-  esac
+  local o
+  o=$(cli_auth_status)
+  printf '[%s] auth -> %s\n' "$(date +%H:%M:%S)" "$(printf %s "$o" | head -1)" >> "$LOG"
+  printf '%s' "$o" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+sys.exit(0 if d.get("authenticated") is True else 1)
+' 2>/dev/null && return 0 || return 1
 }
 
 stage_login() {
@@ -597,7 +603,7 @@ stage_login() {
       # 扫码是这条通道的前置条件：没有 CLI 就没有二维码，没有登录就没有方案。
       # 以前这里退回"跳过登录、照常安装"，等于让用户装出一台不会说话的机器。
       warn "CLI unavailable (npm/registry); refusing to continue signed-out"
-      die "拉不到 doubao CLI（npm 或 registry 不通）。这条通道必须先登录，不跳过。修好网络后重跑；不想登录就走 03 页的「手动 archinstall」，或用 tty2 直接敲 archinstall。"
+      die "拉不到 qianwen CLI（npm 或 registry 不通）。这条通道必须先登录，不跳过。修好网络后重跑；不想登录就走 03 页的「手动 archinstall」，或用 tty2 直接敲 archinstall。"
     fi
     sleep 1
   done
@@ -612,7 +618,7 @@ stage_probe() {
   # 一个 ppid=1 的孤儿泵会继续每 0.5 秒把 qr.log 贴到 ui-stream，
   # 于是后面每一屏（尤其是"起草方案"）都在闪回 installing npm。
   # 向导是后面所有页面的主人，进这一屏就把它按掉，别赌上一个进程的自觉。
-  rm -f /run/doubao/.pump /run/doubao/.pump.pid 2>/dev/null || true
+  rm -f /run/qorch/.pump /run/qorch/.pump.pid 2>/dev/null || true
   say "probing hardware"  ui_prog "读取这台机器" "CPU、内存、磁盘、固件。只读，不动盘。" -1 "probe.sh 运行中"
   st hardware -1 "cpu / memory / disks / firmware"
   if ! /usr/local/lib/qorch/probe.sh > "$RUN/probe.json" 2>>"$LOG"; then
@@ -881,9 +887,9 @@ stage_password() {
   # 凭据走 archinstall 自己的 --creds 格式：!users / !password 是明文，
   # 由 archinstall 调 crypt 生成哈希。安装器不再自己算 —— 上一版用
   # openssl passwd -6 自算，结果目标机上密码对不上，是这轮查不出来的一条。
-  DOUBAO_PW=$PASSWORD python3 - "$RUN/creds.json" "$name" <<'PY'
+  QIANWEN_PW=$PASSWORD python3 - "$RUN/creds.json" "$name" <<'PY'
 import json, os, sys
-pw = os.environ.pop("DOUBAO_PW")
+pw = os.environ.pop("QIANWEN_PW")
 json.dump({"!users": [{"username": sys.argv[2], "!password": pw,
                        "sudo": True, "groups": ["wheel"]}],
            "!root-password": pw},
@@ -1106,10 +1112,10 @@ stage_install() {
 
 # ---------------------------------------------------------------- 10. bundle
 stage_bundle() {
-  step "Put doubao into the new system"
+  step "Put qianwen into the new system"
   [ "${INSTALL_OK:-0}" = 1 ] || { warn "install failed, skipped."; return 0; }
-  say "bundle doubao into target"
-  st staging CLI -1 "copying doubao runtime into the target"
+  say "bundle qianwen shell into target"
+  st staging CLI -1 "installing qianwen shell into the target"
   local part
   case "$TARGET" in
     *nvme*|*mmcblk*) part="${TARGET}p2" ;;
@@ -1118,7 +1124,7 @@ stage_bundle() {
   # not /mnt: that is archinstall's install root, and the Ventoy disk once
   # wanted to live there too. Three things on one mount point wrote files to
   # the wrong device. Use a private mount point.
-  local ROOTM=/tmp/doubao-target
+  local ROOTM=/tmp/qorch-target
   # 用户家目录：中文环境那一段（1136 行起）就要用，跟后面 CLI 搬运段共用一份。
   # 以前只在 CLI 段定义，set -u 一撞就整段静默退出（status=1，屏幕卡 12/13）。
   local USERH=/home/arch
@@ -1136,8 +1142,8 @@ stage_bundle() {
   need_run "probe.sh" install -Dm755 /usr/local/lib/qorch/probe.sh "$ROOTM"/usr/local/lib/qorch/probe.sh
   need_file "probe.sh" "$ROOTM"/usr/local/lib/qorch/probe.sh
   # 目标系统同样不搬 CLI：只落同一个壳，首次运行时从 npm 拉（钉版本）。
-  need_run "doubao-shim" install -Dm755 /usr/local/bin/doubao "$ROOTM"/usr/local/bin/doubao
-  need_file "doubao-shim" "$ROOTM"/usr/local/bin/doubao
+  need_run "qianwen-shim" install -Dm755 "$PV"/qianwen-shim "$ROOTM"/usr/local/bin/qianwen
+  need_file "qianwen-shim" "$ROOTM"/usr/local/bin/qianwen
   # 首启要有界面 + 一个会自己出码的东西。这两样以前是手工往目标盘塞的
   # （/etc/systemd/system/qorch-ui.service 就是手写的），换一块新盘就漏，
   # 表现成"开机到 lvgl 卡在等待官方 CLI 生成二维码…"。现在归构建链。
@@ -1151,6 +1157,8 @@ stage_bundle() {
     need_run "qorch-ui-bin" install -Dm755 "$PV"/qorch-ui "$ROOTM"/usr/local/bin/qorch-ui
     need_file "qorch-ui-bin" "$ROOTM"/usr/local/bin/qorch-ui
     need_run "firstboot-login" install -Dm755 "$PV"/firstboot-login "$ROOTM"/usr/local/lib/qorch/firstboot-login
+    need_run "qrgen" install -Dm644 "$PV"/qrgen.js "$ROOTM"/usr/local/bin/qrgen.js
+    need_file "qrgen" "$ROOTM"/usr/local/bin/qrgen.js
     need_file "firstboot-login" "$ROOTM"/usr/local/lib/qorch/firstboot-login
     need_run "qorch-ui.service" install -Dm644 "$PV"/qorch-ui.service "$ROOTM"/etc/systemd/system/qorch-ui.service
     need_run "qorch-firstboot.service" install -Dm644 "$PV"/qorch-firstboot.service "$ROOTM"/etc/systemd/system/qorch-firstboot.service
@@ -1262,69 +1270,31 @@ FCEOF
   need_file "qorch-config.json" "$ROOTM"/var/log/qorch-config.json
   # 写系统盘之后必须 sync。这轮三次"文件 0 字节"（service 变空、install 变空、
   # systemd 报 203 EXEC）都是同一件事：页缓存没落盘就复位，文件成了空壳。
-  # ---- 把 live 里这一版 CLI 搬进新系统 -----------------------------------
-  # 用户在安装盘上把 CLI 下好并跑到最新版了。装完直接搬这一份，进 KDE 不用再下 244M。
-  # 登录态不搬（设备身份 + OSCrypt 机器绑定，见下方「登录态不继承」注释），首启出码现扫。
-  local CLIOPT=/opt/doubao-cli
-  local PKGLIB=/run/doubao/lib/node_modules/@bytedance/doubao-cli
-  local RTAPP=/run/doubao/.local/share/doubao_cli/app/current
-  local CLI_VER=""
-  [ -f "$RUN/cli-version.txt" ] && CLI_VER=$(head -1 "$RUN/cli-version.txt" 2>/dev/null)
-  if [ -d "$PKGLIB" ] && [ -d "$RTAPP" ]; then
-    ui_prog "把 CLI 一起带进新系统" "安装盘上这份 ${CLI_VER:-CLI} 直接搬过去，进系统不用重新下载。" -1 "复制中"
-    mkdir -p "$ROOTM$CLIOPT/data" 2>>"$LOG" || true
-    rm -rf "$ROOTM$CLIOPT/lib" 2>/dev/null || true
-    need_run "cli-lib" cp -a /run/doubao/lib "$ROOTM$CLIOPT/"
-    rm -rf "$ROOTM$CLIOPT/data/doubao_cli" 2>/dev/null || true
-    need_run "cli-runtime" cp -a /run/doubao/.local/share/doubao_cli "$ROOTM$CLIOPT/data/"
-    need_file "cli-lib" "$ROOTM$CLIOPT/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs"
-    need_file "cli-runtime" "$ROOTM$CLIOPT/data/doubao_cli"
-    printf '%s\n' "${CLI_VER:-unknown}" > "$ROOTM$CLIOPT/VERSION" 2>/dev/null || true
+  # ---- 把 live 里这一版 qianwen 搬进新系统 --------------------------------
+  # 25M 的 npm 树，装盘直接搬，进系统不用再下。
+  # 登录态不搬：qianwen 凭据在钥匙串/加密文件里、跟机器绑定；首启自己 auth login。
+  local CLIOPT=/opt/qianwen-cli
+  local QSRC=/run/qorch/engines/qianwen
+  if [ -d "$QSRC/node_modules/@qianwenai/qianwen-cli" ]; then
+    ui_prog "把 qianwen 一起带进新系统" "安装盘上这份 1.15.0 直接搬过去，进系统不用重新下载。" -1 "复制中"
+    need_run "cli-dir" install -d "$ROOTM$CLIOPT"
+    need_run "cli-copy" cp -a "$QSRC/node_modules" "$ROOTM$CLIOPT/"
+    need_file "cli-entry" "$ROOTM$CLIOPT/node_modules/.bin/qianwen"
+    printf '%s\n' "1.15.0" > "$ROOTM$CLIOPT/VERSION" 2>/dev/null || true
     install -d "$ROOTM"/usr/local/bin
-    cat > "$ROOTM"/usr/local/bin/doubao <<'SH'
+    cat > "$ROOTM"/usr/local/bin/qianwen <<'SH'
 #!/bin/sh
-# qorch: 直接用安装盘上搬过来的那一版 CLI（/opt/doubao-cli），不再重下载。
-# 运行期数据按用户软链到 /opt，磁盘只占一份。
-CLI=/opt/doubao-cli
-export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
-if [ ! -e "$XDG_DATA_HOME/doubao_cli" ] && [ -d "$CLI/data/doubao_cli" ]; then
-  mkdir -p "$XDG_DATA_HOME" 2>/dev/null || true
-  ln -sfn "$CLI/data/doubao_cli" "$XDG_DATA_HOME/doubao_cli" 2>/dev/null || true
-fi
-exec node "$CLI/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs" "$@"
+# qorch: 用安装盘搬过来的 qianwen（/opt/qianwen-cli），首启不重下载。
+exec /opt/qianwen-cli/node_modules/.bin/qianwen "$@"
 SH
-    chmod 755 "$ROOTM"/usr/local/bin/doubao 2>/dev/null || need_fail "doubao-shim:mode" "chmod 755 failed"
-    need_file "doubao-shim" "$ROOTM"/usr/local/bin/doubao
-    ok "CLI ${CLI_VER:-?} carried (no re-download on first boot)"
+    chmod 755 "$ROOTM"/usr/local/bin/qianwen 2>/dev/null || need_fail "qianwen-shim:mode" "chmod 755 failed"
+    ok "qianwen 1.15.0 carried (no re-download on first boot)"
   else
-    warn "no live CLI to carry; target keeps the on-demand shell"
-  fi
-  # 命令名仍是 doubao（第三方二进制固有名）；给目标机补一条 qorch 别名。
-  if [ -e "$ROOTM"/usr/local/bin/doubao ]; then
-    ln -sfn /usr/local/bin/doubao "$ROOTM"/usr/local/bin/qorch 2>>"$LOG" \
-      || need_fail "qorch-alias" "$ROOTM/usr/local/bin/qorch"
-  fi
-
-  # ---- 登录态不继承：设备身份 + OSCrypt 都是机器绑定的，复制文件没用 ----
-  # 结论（2026-12-22，逆向 CLI 2.41.1 native 二进制得出）：登录态 = session/account
-  # + OSCrypt 密钥 + device identity 三层。device identity 由 PcUuid（/etc/machine-id
-  # + 主板序列号）派生且要向 DeviceService 注册；OSCrypt 密钥绑 keyring/SecretService。
-  # 换机器后 machine-id 变了、keyring 没了，搬过去的文件解不开也过不了服务端校验，
-  # 强行搬 machine-id 等于绕风控（违背合规第 5 条）。所以只搬 CLI 运行时，不搬登录态；
-  # 首启由 firstboot-login 出码现扫。详见 README「凭证继承为什么不继承」。
-  # 家目录的软链仍要建——它是 CLI 运行时（app/current、logs）的落点，不是给凭证用的。
-  install -d "$ROOTM$USERH/.local/share" 2>>"$LOG" || need_fail "home:.local/share" "$ROOTM$USERH/.local/share"
-  # ~/.local 与 ~/.local/share 是 **在这里** 由 root 建出来的。属主统一在末尾
-  # 一次 chown -R 收口（见下面「属主收口」），不再这里补一刀、那里补一刀。
-  if [ ! -L "$ROOTM$USERH/.local/share/doubao_cli" ]; then
-    rm -rf "$ROOTM$USERH/.local/share/doubao_cli" 2>/dev/null || true
-    ln -sfn "$CLIOPT/data/doubao_cli" "$ROOTM$USERH/.local/share/doubao_cli" 2>>"$LOG" \
-      || need_fail "home:doubao_cli-link" "$ROOTM$USERH/.local/share/doubao_cli"
+    warn "no live qianwen to carry; target keeps the on-demand shell"
   fi
 
   # ---- 这台机器的记忆：装了什么、怎么装的、跑哪版 CLI ------------------
-  local MEMD=/var/lib/doubao/machine
+  local MEMD=/var/lib/qorch/machine
   need_run "machine:dir" install -d "$ROOTM$MEMD"
   for f in probe.json archinstall.json cli-version.txt last-error.txt seal-verify.txt; do
     [ -f "$RUN/$f" ] && cp -f "$RUN/$f" "$ROOTM$MEMD/$f" 2>/dev/null
@@ -1351,7 +1321,7 @@ L.append("装法：qorch（AI 起草 archinstall 配置，图形界面全程陪�
 L.append("装的系统：Arch Linux，桌面 %s" % DESKTOP_NAME)
 L.append("磁盘方案：同目录的 archinstall.json（分区、文件系统、引导）")
 if ver:
-    L.append("doubao CLI 版本：%s（安装盘上那一版直接搬过来的，不是首启重下的）" % ver)
+    L.append("qianwen CLI 版本：%s（安装盘上那一版直接搬过来的，不是首启重下的）" % ver)
 if pk:
     L.append("\n## 装了这些包（%d 个）\n" % len(pk))
     L.append("```")
@@ -1359,15 +1329,15 @@ if pk:
         L.append(" ".join(pk[i:i + 6]))
     L.append("```")
 L.append("\n## 以后想让 AI 接着帮你弄\n")
-L.append("把这个目录告诉 doubao 就行：/var/lib/doubao/machine/")
+L.append("把这个目录告诉 qianwen 就行：/var/lib/qorch/machine/")
 L.append("里面有：probe.json（硬件）、archinstall.json（分区与包）、cli-version.txt。")
 open(os.path.join(memd, "SUMMARY.md"), "w").write("\n".join(L) + "\n")
 print("machine memory written:", memd)
 PY
   need_file "machine:SUMMARY.md" "$ROOTM$MEMD/SUMMARY.md"
-  install -d "$ROOTM$USERH/.local/share/doubao" 2>>"$LOG" || true
-  ln -sfn /var/lib/doubao/machine "$ROOTM$USERH/.local/share/doubao/machine" 2>/dev/null \
-    || need_fail "home:machine-link" "$ROOTM$USERH/.local/share/doubao/machine"
+  install -d "$ROOTM$USERH/.local/share/qorch" 2>>"$LOG" || true
+  ln -sfn /var/lib/qorch/machine "$ROOTM$USERH/.local/share/qorch/machine" 2>/dev/null \
+    || need_fail "home:machine-link" "$ROOTM$USERH/.local/share/qorch/machine"
 
   # ---- 属主收口：全流程唯一一次 chown -R --------------------------------
   # 顺序是硬约束：上面所有写家目录的步骤（含 root 建出来的 ~/.local、~/.local/share、
@@ -1379,17 +1349,17 @@ PY
     chown -R 1000:1000 "$ROOTM$USERH" 2>>"$LOG" \
       || need_fail "chown:home" "chown -R 1000:1000 $ROOTM$USERH failed"
   fi
-  # /opt 下那份 CLI 运行时也要归 1000，否则首启 CLI 写不动自己的数据目录
-  if [ -d "$ROOTM$CLIOPT/data/doubao_cli" ]; then
-    chown -R 1000:1000 "$ROOTM$CLIOPT/data/doubao_cli" 2>>"$LOG" \
-      || need_fail "chown:cli-runtime" "$ROOTM$CLIOPT/data/doubao_cli"
+  # /opt 下那份 qianwen 树也要归 1000，否则首启写不动自己的缓存
+  if [ -d "$ROOTM$CLIOPT/node_modules" ]; then
+    chown -R 1000:1000 "$ROOTM$CLIOPT/node_modules" 2>>"$LOG" \
+      || need_fail "chown:cli-runtime" "$ROOTM$CLIOPT/node_modules"
   fi
 
   # ---- 收尾探针：不信任何一步的返回值，只认盘上真的有这些文件 ----------
   # 这一步是"界面说装好了"和"盘上确实装好了"之间唯一的对照。
   local f
-  for f in usr/local/lib/qorch/probe.sh usr/local/bin/doubao etc/locale.conf \
-           var/log/qorch-config.json var/lib/doubao/machine/SUMMARY.md; do
+  for f in usr/local/lib/qorch/probe.sh usr/local/bin/qianwen etc/locale.conf \
+           var/log/qorch-config.json var/lib/qorch/machine/SUMMARY.md; do
     need_file "probe:$f" "$ROOTM/$f"
   done
   if [ "$DESKTOP_CHOICE" = none ]; then
@@ -1406,13 +1376,13 @@ PY
   umount "$ROOTM" 2>/dev/null || true
   sync
   if [ "$BUNDLE_OK" = 1 ]; then
-    ok "machine notes at /var/lib/doubao/machine/SUMMARY.md"
-    ok "target carries the live CLI, its runtime and this machine's install notes"
+    ok "machine notes at /var/lib/qorch/machine/SUMMARY.md"
+    ok "target carries qianwen 1.15.0 and this machine's install notes"
     st staged 100 "ready to reboot"
   else
     # 缺必需产物时不许再说"装好了"：屏幕给数量，证据进 last-error（随 machine 进目标机）。
     warn "bundle incomplete: ${#BUNDLE_MISSING[@]} required item(s) missing"
-    info "  evidence: $RUN/last-error.txt （装完也会在目标机 /var/lib/doubao/machine/）"
+    info "  evidence: $RUN/last-error.txt （装完也会在目标机 /var/lib/qorch/machine/）"
     st staged 100 "incomplete: ${#BUNDLE_MISSING[@]} missing"
   fi
 }
@@ -1462,7 +1432,7 @@ main() {
     # 带着"装好了"的印象去首启一个缺 probe/缺 unit 的系统。
     if [ "${BUNDLE_OK:-1}" != 1 ]; then
       warn "installed, but bundle incomplete: ${#BUNDLE_MISSING[@]} required item(s) missing"
-      info "  evidence: /var/lib/doubao/machine/last-error.txt in the new system"
+      info "  evidence: /var/lib/qorch/machine/last-error.txt in the new system"
     fi
     st reboot 100 "install finished"
     # 完成页唯一要用户做的事：把安装盘拔了再重启。上一版把这句删成"系统已写入"，

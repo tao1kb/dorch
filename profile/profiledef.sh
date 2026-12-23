@@ -7,7 +7,7 @@ iso_application="qorch - Arch Linux Installer"
 iso_version="$(date --date="@${SOURCE_DATE_EPOCH:-$(date +%s)}" +%Y.%m.%d)"
 install_dir="arch"
 # live 的根是 overlay，upperdir 落在 tmpfs cowspace 上，默认只有 256MB。
-# 完整 doubao 运行时 338MB + 解压临时文件会让 256MB 直接写爆
+# 完整 doubao 运行时 338MB（qorch 已经不内置，留作历史说明） + 解压临时文件会让 256MB 直接写爆
 # （No space left on device、sandbox 解压失败 extract_failed_write_entry）。
 # 实测 3G 足够跑完登录 + -p + archinstall。
 kernel_params_x86_64="cow_spacesize=3G"
@@ -22,7 +22,8 @@ file_permissions=(
   ["/etc/gshadow"]="0:0:400"
   ["/root"]="0:0:750"
   ["/root/customize_airootfs.sh"]="0:0:755"
-  ["/usr/local/bin/doubao"]="0:0:755"
+  ["/usr/local/bin/qorch-engines"]="0:0:755"
+  ["/usr/local/bin/qrgen.js"]="0:0:644"
   ["/usr/local/bin/qorch-wizard"]="0:0:755"
   ["/usr/local/lib/qorch/probe.sh"]="0:0:755"
   ["/usr/local/lib/qorch/plan.sh"]="0:0:755"

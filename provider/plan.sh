@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # qorch · archinstall 配置生成
 #
-# 探针 → 提示词 → doubao -p → 抽 JSON → 补机械字段 → 安全校验 → archinstall.json
+# 探针 → 提示词 → qianwen chat create → 抽 JSON → 补机械字段 → 安全校验 → archinstall.json
 #
 # 设计原则（审计 2026-12-19 之后）：
 #   - 模型直接产出 archinstall 的 config 结构，字段名用官方的那一套。
@@ -49,11 +49,14 @@ say() { printf '\033[1;34m[qorch]\033[0m %s\n' "$*" >&2; }
 die() { printf '\033[1;31m[qorch]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # ---------- 0. 前置检查 ----------
-command -v doubao >/dev/null || die "找不到 doubao，先跑 scripts/bundle-qorch.sh 或装 CLI"
+command -v qianwen >/dev/null || die "找不到 qianwen，先跑 qorch-engines（现场拉取）"
 command -v python3 >/dev/null || die "缺少 python3"
 
-if ! doubao auth status >/dev/null 2>&1; then
-  die "未登录。先执行：doubao login"
+# 认证：有 API Key 就直接用；否则读 auth status 的 authenticated 字段（不用退出码判断）
+if [ -z "${QIANWEN_API_KEY:-${DASHSCOPE_API_KEY:-}}" ]; then
+  qianwen auth status --format json 2>/dev/null \
+    | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("authenticated") else 1)' \
+    || die "未登录且未设 QIANWEN_API_KEY。先执行：qianwen auth login --init-only 扫码授权，再 --complete"
 fi
 say "登录态正常"
 
@@ -156,11 +159,20 @@ PY
 say "提示词 $(wc -c < "$PROMPT") 字节，调用模型…"
 
 # ---------- 3. 调用 ----------
+REQ="$WORKDIR/request.json"
+python3 - "$PROMPT" "$REQ" "${MODEL:-}" <<'PY'
+import json, sys
+prompt = open(sys.argv[1], encoding="utf-8").read()
+body = {"messages": [{"role": "user", "content": prompt}]}
+if sys.argv[3]:
+    body["model"] = sys.argv[3]
+open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(body, ensure_ascii=False))
+PY
+
 RAW="$WORKDIR/raw.txt"
 set +e
-DOUBAO_ARGS=(-p - -C "$WORKDIR" --output-format json)
-[ -n "$MODEL" ] && DOUBAO_ARGS+=(--model "$MODEL")
-timeout "$TIMEOUT" doubao "${DOUBAO_ARGS[@]}" < "$PROMPT" > "$RAW" 2>"$WORKDIR/err.txt"
+timeout "$TIMEOUT" qianwen chat create --request "@$REQ" --format json \
+  > "$RAW" 2>"$WORKDIR/err.txt"
 rc=$?
 set -e
 if [ $rc -ne 0 ]; then
@@ -175,7 +187,9 @@ python3 - "$RAW" "$CFG_TMP" <<'PY' || die "输出里找不到合法 JSON"
 import json, re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 
-# doubao --output-format json 把正文包在 {"result":{"content":"..."}} 里
+# 两种信封都认：
+#   doubao  : {"result":{"content":"..."}}
+#   qianwen : {"meta":{...},"data":{"choices":[{"message":{"content":"..."}}]}}
 try:
     env = json.loads(text)
     if isinstance(env, dict):
@@ -184,6 +198,14 @@ try:
             text = r["content"]
         elif isinstance(r, str):
             text = r
+        else:
+            data = env.get("data")
+            if isinstance(data, dict):
+                ch = data.get("choices") or []
+                if ch and isinstance(ch[0], dict):
+                    msg = ch[0].get("message") or {}
+                    if isinstance(msg.get("content"), str):
+                        text = msg["content"]
 except Exception:
     pass
 

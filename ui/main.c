@@ -277,7 +277,7 @@ static void page_login(void)
     }
     label_w(scr,
         "扫码前不会写入本机凭据；登录与模型请求由您自备的 CLI 直接与对应服务商"
-        "通信，请遵守其条款。登录后可 doubao logout 退出。",
+        "通信，请遵守其条款。登录后可 qianwen auth logout 退出。",
         f_small, C_MUTE, M, by + 6, cx - M - 20);
 
     /* 右侧：白卡 + 二维码 */

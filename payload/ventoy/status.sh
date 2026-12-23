@@ -3,7 +3,7 @@
 export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 # qorch-status  阶段 [进度] [说明] [起始时间戳]
 #
-# 往 /run/qorch/status 写一行，doubao-tty 的顶栏会立刻跟着变。
+# 往 /run/qorch/status 写一行，qorch-tty 的顶栏会立刻跟着变。
 # 用文件当总线：任何脚本、任何语言、任何 tty 都能发状态，不需要 socket 或守护进程。
 #
 #   qorch-status 探针 -1 "读 CPU / 内存 / 磁盘"          # -1 = 不定进度

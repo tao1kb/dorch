@@ -15,13 +15,11 @@ for f in probe.sh plan.sh validate.py gfx.py; do
 done
 install -d /usr/local/lib/qorch/schema
 
-if [ -x /usr/local/bin/doubao ]; then
-  echo "[qorch] doubao: $(/usr/local/bin/doubao --version 2>/dev/null | head -1)"
-  # 命令名仍是 doubao（第三方二进制固有名），只加 qorch 别名
-  ln -sfn /usr/local/bin/doubao /usr/local/bin/qorch
-else
-  echo "[qorch] 警告：镜像里没有 doubao 二进制，向导会在登录阶段失败" >&2
-fi
+# 引擎不内置：登录阶段由 /usr/local/bin/qorch-engines 现场拉 qianwen。
+# 这里只核对拉取器和出码器在不在（缺了就等于通道断了）。
+for f in /usr/local/bin/qorch-engines /usr/local/bin/qrgen.js; do
+  [ -e "$f" ] || echo "[qorch] 缺少 $f（qianwen 通道会拉不到）" >&2
+done
 
 # systemd-firstboot 会抢 tty1 弹「Initial Setup」交互页，把向导挡住
 systemctl mask systemd-firstboot.service systemd-firstboot 2>/dev/null || true

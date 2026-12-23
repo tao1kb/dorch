@@ -13,7 +13,7 @@
 #   QORCH/prepare-live.sh 等网络、装 nodejs
 #   QORCH/qorch-console.service  tty1 上托管向导
 #   QORCH/provider/       probe / plan / validate（模型直出 archinstall 配置）
-#   QORCH/app/            完整 doubao 运行时（338M，整树，含 task-mode-resource）
+#   （不装任何 CLI 运行时：引擎由 /usr/local/bin/qorch-engines 在登录阶段现场拉）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -27,11 +27,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -x "$ROOT/runtime/app/doubao" ] || { echo "先跑 scripts/bundle-qorch.sh" >&2; exit 1; }
-for must in manifest.json resources task-mode-resource; do
-  [ -e "$ROOT/runtime/app/$must" ] || { echo "runtime/app 缺 $must" >&2; exit 1; }
-done
-
 echo "== 组装 $DST =="
 rm -rf "$DST"/provider "$DST"/schema "$DST"/app "$DST"/tty "$DST"/qorch-wizard
 # 旧方案留下的散文件（X+xterm / PIL 二维码 / 自绘终端）。
@@ -39,7 +34,7 @@ rm -rf "$DST"/provider "$DST"/schema "$DST"/app "$DST"/tty "$DST"/qorch-wizard
 rm -f "$DST"/ask.sh "$DST"/console.sh "$DST"/graphic.sh "$DST"/qrcard.py \
       "$DST"/qrfilter.py "$DST"/qrlogin.sh \
       "$DST"/debug.out "$DST"/boot.log "$DST"/agent.log "$DST"/out.txt
-mkdir -p "$DST"/provider "$DST"/app
+mkdir -p "$DST"/provider
 install -m 755 "$ROOT"/provider/probe.sh "$ROOT"/provider/plan.sh \
                "$ROOT"/provider/validate.py "$DST"/provider/
 install -m 644 "$ROOT"/provider/gfx.py "$DST"/provider/
@@ -64,8 +59,6 @@ install -m 755 "$ROOT"/payload/ventoy/agent.sh "$DST"/agent.sh
 install -m 755 "$ROOT"/payload/target/firstboot-login "$DST"/firstboot-login
 install -m 644 "$ROOT"/payload/target/qorch-firstboot.service "$DST"/qorch-firstboot.service
 install -m 644 "$ROOT"/payload/target/qorch-ui.service "$DST"/qorch-ui.service
-cp -a "$ROOT"/runtime/app/. "$DST"/app/
-chmod 755 "$DST"/app/doubao
 
 echo "   $(du -sh "$DST" | cut -f1)  $(find "$DST" -type f | wc -l) 个文件"
 
@@ -82,7 +75,7 @@ if [ -n "$IMG" ]; then
     fi
   fi
   echo "== 写入 FAT 镜像 $IMG =="
-  mmd -i "$IMG" ::/QORCH ::/QORCH/provider ::/QORCH/app 2>/dev/null || true
+  mmd -i "$IMG" ::/QORCH ::/QORCH/provider 2>/dev/null || true
   # 之前的版本只拷了 boot.sh 和 qorch-wizard，向导依赖的 ui.sh / status.sh /
   # login.sh / prepare-live.sh / service 全漏了 —— 用 --img 做出来的盘必然起不来。
   mcopy -o -i "$IMG" "$DST"/boot.sh "$DST"/qorch-wizard \
@@ -92,7 +85,6 @@ if [ -n "$IMG" ]; then
         "$DST"/qorch-ui.service "$DST"/qorch-ui-watch \
         "$DST"/qorch-ui-live.service "$DST"/debug.sh "$DST"/agent.sh ::/QORCH/
   mcopy -o -i "$IMG" "$DST"/provider/*.sh "$DST"/provider/*.py ::/QORCH/provider/
-  mcopy -o -s -i "$IMG" "$DST"/app/* ::/QORCH/app/
   echo "== 盘内现在 =="
   mdir -i "$IMG" ::/QORCH
 fi

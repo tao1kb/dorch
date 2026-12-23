@@ -5,7 +5,7 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 #
 # 两件事：
 #   1. 等网络真的通（systemd.run 阶段 DNS 还没起来，boot.sh 里装不了包）
-#   2. 装 nodejs —— doubao -p 的 js-service 依赖它，官方 live 不带
+#   2. 装 nodejs —— qianwen CLI 依赖它，官方 live 不带
 # 日志写 /run/qorch/prepare.log，也在 Ventoy 盘留一份便于宿主取证。
 set -u
 
@@ -47,13 +47,13 @@ if ! curl -fsS --max-time 5 -o /dev/null https://archlinux.org 2>/dev/null; then
   echo "!! no network within 120s; stage_network will keep waiting"
 fi
 
-# 唯一必须的依赖：nodejs —— doubao -p 的 js-service 靠它，官方 live 不带。
+# 唯一必须的依赖：nodejs —— qianwen CLI 靠它，官方 live 不带。
 # dialog / python-pillow / xorg+xterm / xorg-xwininfo / feh / ttf-dejavu 随 X 方案一起删了：
 # 向导自己用 ask() 读数字，不需要对话框；二维码交给 CLI 自己出 png；
 # 控制台只说英文，不需要字体。
 # wqy-microhei + freetype2 留给 lvgl 那一层，等 lvgl 接进 live 再加。
 # freetype2 + wqy-microhei 是 lvgl 层的依赖（矢量中文，不用 noto-cjk 那 299MB）。
-# 只装这三个包：nodejs 给 doubao 的 js-service，另两个给 qorch-ui。
+# 只装这三个包：nodejs 给 qianwen，另两个给 qorch-ui。
 if ! command -v node >/dev/null 2>&1 \
    || [ ! -f /usr/lib/libfreetype.so.6 ] \
    || [ ! -f /usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc ]; then

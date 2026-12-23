@@ -8,7 +8,7 @@ export LANG=C.UTF-8 LC_MESSAGES=C.UTF-8 LC_ALL=
 #    （不能挂 /mnt：archinstall 的安装根就在 /mnt，会互相覆盖）。
 #
 # 它只做四件事：让 live 能装包 → 把 CLI 运行时和安装器放到位 → 起向导 → 留日志。
-# 不打 ISO、不改官方 rootfs。整机只用两个 VT：tty1 向导/doubao CLI，tty2 root shell。
+# 不打 ISO、不改官方 rootfs。整机只用两个 VT：tty1 向导/qianwen CLI，tty2 root shell。
 set -u
 
 # 脚本优先走 9p 共享（宿主目录直接映射进 guest）：迭代期改完就生效，不用重灌镜像。
@@ -61,35 +61,18 @@ if ! pacman-key --list-keys >/dev/null 2>&1; then
   pacman-key --populate archlinux
 fi
 
-# 2. 安装器本体 + doubao 的运行壳
-#    CLI 不再内置（内置一棵 app 树 338M，又大又不能保持最新）。
-#    现场从 npm 拉，钉版本；live 里装在 /usr/local，登录态落在 tmpfs。
+# 2. 安装器本体 + 千问引擎工具
+#    引擎不内置（qoder 204M / qwen 313M / qianwen 25M 全塞进 U 盘既大又不保鲜）。
+#    只放拉取脚本，登录前由 login.sh 现场拉 qianwen；登录态落在 tmpfs。
 install -d /usr/local/lib/qorch /usr/local/bin
 cp -a "$P"/provider/. /usr/local/lib/qorch/
 chmod 755 /usr/local/lib/qorch/probe.sh /usr/local/lib/qorch/plan.sh \
           /usr/local/lib/qorch/validate.py
+install -m 755 "$P"/pull-engines.sh /usr/local/bin/qorch-engines
+install -m 644 "$P"/qrgen.js /usr/local/bin/qrgen.js
 
-# 运行根：CLI 的 app/配置/缓存全在这里，退出即散，不进镜像也不进装好的系统
-install -d /run/doubao/.local/share /run/doubao/.config /run/doubao/.cache
-
-cat > /usr/local/bin/doubao <<'WRAP'
-#!/bin/sh
-# doubao CLI 的运行壳：只管环境，二进制在 npm 全局安装位。
-export HOME=/run/doubao
-export XDG_DATA_HOME=/run/doubao/.local/share
-export XDG_CONFIG_HOME=/run/doubao/.config
-export XDG_CACHE_HOME=/run/doubao/.cache
-CLI=/run/doubao/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs
-if [ ! -f "$CLI" ]; then
-  echo "doubao CLI not installed yet: run qorch-login (or npm i -g @bytedance/doubao-cli)" >&2
-  exit 127
-fi
-exec node "$CLI" "$@"
-WRAP
-chmod 755 /usr/local/bin/doubao
-# CLI 命令名保持 doubao：那是第三方二进制的固有名，改名会打断它自己的自举。
-# 只加一条别名，用户敲 qorch 也通（实测 run.cjs 与 ELF 两种入口在别名下 --version 正常）。
-ln -sfn /usr/local/bin/doubao /usr/local/bin/qorch
+# 引擎运行根：凭据/配置/缓存全在这里，退出即散，不进镜像也不进装好的系统
+install -d /run/qorch/engines/qianwen/.config /run/qorch/engines/qianwen/.cache
 install -m 755 "$P"/qorch-wizard /usr/local/bin/qorch-wizard
 install -m 755 "$P"/status.sh /usr/local/bin/qorch-status
 install -m 755 "$P"/login.sh /usr/local/bin/qorch-login
@@ -112,9 +95,9 @@ ln -sfn /etc/systemd/system/qorch-ui-live.service \
 #    装包交给 qorch-console.service 的 ExecStartPre=prepare-live.sh，它在网络就绪后再动手。
 
 echo "--- version self-check ---"
-command -v doubao >/dev/null && echo "doubao shell: /usr/local/bin/doubao"
-[ -f /run/doubao/lib/node_modules/@bytedance/doubao-cli/scripts/run.cjs ] \
-  && echo "doubao CLI: installed" || echo "doubao CLI: not installed yet (pulled at sign-in)"
+command -v qianwen >/dev/null && echo "qianwen shell: /usr/local/bin/qianwen"
+[ -x /run/qorch/engines/qianwen/node_modules/.bin/qianwen ] \
+  && echo "qianwen CLI: installed" || echo "qianwen CLI: not installed yet (pulled at sign-in)"
 
 # 4. 第二个 VT：tty2 root shell。
 #    官方 live 只在 tty1 autologin，没有 tty2。向导在 tty1 全屏，出问题时需要一个
@@ -138,7 +121,7 @@ fi
 # 5. 日志同步：每 5 秒把 /run/qorch/*.log 抄到 Ventoy 盘。
 #    向导进程还活着时服务不会 stop，ExecStopPost 不会跑 —— 不这么做就得等它退出
 #    才能取证，卡住的时候等于没有日志。
-systemd-run --unit=doubao-logsync --collect --property=Type=simple \
+systemd-run --unit=qorch-logsync --collect --property=Type=simple \
   /bin/sh -c 'while :; do cp -f /run/qorch/*.log /run/ventoy/QORCH/ 2>/dev/null; sleep 5; done' \
   >/dev/null 2>&1 || echo "!! log sync failed to start"
 

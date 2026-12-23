@@ -1,0 +1,16 @@
+#!/bin/sh
+# 目标机上的 qianwen 壳：首次运行从 npm 拉（钉版本），之后直接用。
+# live 里不搬 CLI 二进制进目标盘，跟 dorch 同一条原则：壳在，包现拉。
+set -u
+LIB="${QIANWEN_LIB:-/usr/local/lib/qianwen-cli}"
+BIN="$LIB/node_modules/.bin/qianwen"
+PIN="${QIANWEN_PIN:-1.15.0}"
+REG="${QORCH_NPM_REGISTRY:-https://registry.npmmirror.com}"
+
+if [ ! -x "$BIN" ]; then
+  command -v npm >/dev/null 2>&1 || { echo "qianwen: nodejs/npm missing; install nodejs first" >&2; exit 127; }
+  echo "qianwen: first run, installing CLI $PIN from $REG" >&2
+  npm i --prefix "$LIB" --no-audit --no-fund --registry="$REG" \
+      "@qianwenai/qianwen-cli@$PIN" >&2 || { echo "qianwen: install failed" >&2; exit 5; }
+fi
+exec "$BIN" "$@"

@@ -1,7 +1,7 @@
 # qorch 立项与派生关系
 
 ## 是什么
-qorch = dorch 的衍生版：同一套 Arch 安装器骨架，**Qwen Code 替代豆包 CLI 作为 AI 引擎**，
+qorch = dorch 的衍生版：同一套 Arch 安装器骨架，**qianwen CLI 替代豆包 CLI 作为 AI 引擎**（2026-12-23 收敛为单引擎，见 `docs/ENGINES.md`），
 品牌与界面换成 Quanya（全雅）VI，命名全量切到 `qorch`。私仓 + Release 发布。
 
 ## 与 dorch 的关系
@@ -42,7 +42,10 @@ qorch = dorch 的衍生版：同一套 Arch 安装器骨架，**Qwen Code 替代
 | Ventoy 冷启动 / systemd 实机 | ⬜ 未验 |
 | 私仓与 Release | ⬜ 未建 |
 
-## 待决策
-Qwen Code 的认证方式与 dorch 的"零键盘、扫码"约束冲突：qwen-code 的 OAuth 走浏览器回调，
-没有 dorch 那种"CLI 出二维码、手机扫"的通道。qorch 的登录页要么改成 API Key 输入（破零键盘），
-要么找 Qwen 的 device flow（输入短码，仍需键盘）。这条定了才好改 `login.sh`。
+## 已定（2026-12-23）：单引擎 qianwen
+
+引擎范围从"Qwen 三通道"收敛为**只留 qianwen CLI**：Qoder CN 与 Qwen Code 的 agent 能力
+qorch 用不上（`plan.sh` 只需一次性出 JSON），体积却差 8–12 倍。
+认证走 qianwen 的 device flow（`auth login --init-only` → `verification_url`），
+二维码由本项目 `qrgen.js` 生成，不依赖 CLI 自己出图。细节见 `docs/ENGINES.md`。
+
