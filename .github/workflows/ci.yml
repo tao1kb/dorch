@@ -4,10 +4,13 @@ name: ci
 # 跑的都是本地能跑、不联网也能跑的那几条：
 #   1. tests/test_validate.py —— 计划校验的 25 条断言
 #   2. tests/test_gfx.py —— 显卡档位：只有整机纯 NVIDIA 才切
-#   3. tests/test_plan_packages.py —— 包注入按桌面路径分流（抠 plan.sh 原文跑）
-#   4. tests/test_prefer_disk_boot.sh —— 忘拔 U 盘：efibootmgr -c 新建条目那条分支
-#   5. 语法：payload/scripts 下的 shell 与 python
-#   6. 界面源码与跟车二进制的契约是否一致（scripts/verify-ui-source.sh）
+#   3. tests/test_plan_*.py —— 包注入、locale、诊断、桌面注入（抠 plan.sh 原文跑）
+#   4. tests/test_desktop_im.sh —— KDE/GNOME/Xfce 各自的环境变量与 fcitx5 配置契约
+#   5. tests/test_prefer_disk_boot.sh —— 忘拔 U 盘：efibootmgr -c 新建条目那条分支
+#   6. tests/test_bundle_contract.sh / test_review_reuse.sh 等 —— 收尾产物与摘要契约
+#   7. tests/zh-verify.sh --self-test —— 临时根上验证 PASS/FAIL 判据（不依赖宿主机）
+#   8. 语法：payload/scripts/tests 下的 shell 与 python
+#   9. 界面源码与跟车二进制的契约是否一致（scripts/verify-ui-source.sh）
 #
 # 不跑：真机安装、扫码、archinstall —— 那些要硬件和人工，见 docs/ACCEPTANCE-CHECKLIST.md。
 
@@ -35,20 +38,35 @@ jobs:
       - name: 计划校验单测
         run: python3 tests/test_validate.py
 
-      - name: 显卡档位 + 包注入（评审 O4/O5）
+      - name: 计划注入：显卡 / 包 / locale / 诊断 / 桌面（评审 O4/O5）
         run: |
           python3 tests/test_gfx.py
           python3 tests/test_plan_packages.py
+          python3 tests/test_plan_locale.py
+          python3 tests/test_plan_diag.py
+          python3 tests/test_plan_desktop.py
+
+      - name: 生成 Ventoy payload（gitignore 产物，供契约测试核对）
+        run: bash scripts/make-ventoy-payload.sh
 
       - name: 忘拔 U 盘：EFI 条目新建分支（评审 O3）
-        run: |
-          bash tests/test_prefer_disk_boot.sh
-          bash tests/test_bundle_contract.sh
+        run: bash tests/test_prefer_disk_boot.sh
 
-      - name: 界面日志白名单 + 镜像单一来源
+      - name: 收尾契约：bundle / 桌面输入法 / 摘要复用 / 启动干净度 / 登录与下载
+        run: |
+          bash tests/test_bundle_contract.sh
+          bash tests/test_desktop_im.sh
+          bash tests/test_review_reuse.sh
+          bash tests/test_boot_clean.sh
+          bash tests/test_download_progress.sh
+          bash tests/test_login_completion.sh
+          bash tests/test_stage_login.sh
+
+      - name: 界面日志白名单 + 镜像单一来源 + zh-verify 临时根自测
         run: |
           bash tests/test_ui_filter.sh
           bash tests/test_mirror_config.sh
+          bash tests/zh-verify.sh --self-test
 
       - name: 语法（shell + python）
         run: |
@@ -58,6 +76,9 @@ jobs:
               '#!'*python*) python3 -m py_compile "$f" ;;
               '#!'*sh*)     bash -n "$f" ;;
             esac
+          done
+          find tests -name '*.sh' -print0 | while IFS= read -r -d '' f; do
+            bash -n "$f"
           done
           python3 -m compileall -q payload scripts tests
 

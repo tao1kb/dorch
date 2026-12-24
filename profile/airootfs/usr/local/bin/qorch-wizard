@@ -810,7 +810,7 @@ stage_desktop() {
   case "$DESKTOP_CHOICE" in
     none) ok "no desktop: command line only" ;;
     kde)  ok "KDE Plasma + fcitx5 中文，登录管理器 sddm" ;;
-    gnome) ok "GNOME + fcitx5 中文，登录管理器 lightdm" ;;
+    gnome) ok "GNOME + fcitx5 中文，登录管理器 gdm" ;;
     xfce)  ok "Xfce4 + fcitx5 中文，登录管理器 lightdm" ;;
   esac
 }
@@ -1324,6 +1324,217 @@ stage_install() {
   fi
 }
 
+# ---------------------------------------------------------------- 桌面输入法
+# 按桌面写中文输入法环境与自启。只写当前桌面需要的配置，避免把 KDE 的文件
+# 或 X11 的 GTK_IM_MODULE 塞给 Wayland 桌面：
+#   KDE:   /etc/environment 只留 XMODIFIERS；KWin 通过 Wayland InputMethod 启动
+#          fcitx5-wayland-launcher，用户级 fcitx5 自启隐藏以免重复拉起。
+#   GNOME: XMODIFIERS + QT_IM_MODULE/QT_IM_MODULES；不写全局 GTK_IM_MODULE；
+#          fcitx5 自启打开；系统级 dconf 标记欢迎导览已看，并隐藏 fcitx5 的
+#          GNOME Wayland 诊断通知（普通应用走 fcitx5 Wayland/IBus 前端）。
+#   Xfce:  X11 路径沿用 GTK/QT/XMODIFIERS/INPUT_METHOD 四行 + fcitx5 自启。
+configure_desktop_im() {
+  local ROOTM=$1 USERH=$2 desktop=$3
+  local envf="$ROOTM/etc/environment"
+  local cfg="$ROOTM$USERH/.config"
+  local autodir="$cfg/autostart"
+  local tmp_env="${envf}.qorch.tmp"
+  local env_lines
+  case "$desktop" in
+    kde)
+      env_lines='XMODIFIERS=@im=fcitx' ;;
+    gnome)
+      env_lines='XMODIFIERS=@im=fcitx
+QT_IM_MODULE=fcitx
+QT_IM_MODULES=wayland;fcitx' ;;
+    xfce)
+      env_lines='GTK_IM_MODULE=fcitx
+QT_IM_MODULE=fcitx
+XMODIFIERS=@im=fcitx
+INPUT_METHOD=fcitx' ;;
+    *)
+      need_fail "desktop:im" "unsupported desktop '$desktop'"
+      return 0 ;;
+  esac
+
+  need_run "desktop:dirs" install -d "$ROOTM/etc" "$cfg" "$autodir" "$cfg/fcitx5" "$cfg/fcitx5/conf"
+  {
+    if [ -f "$envf" ]; then
+      grep -vE '^(GTK_IM_MODULE|QT_IM_MODULE|QT_IM_MODULES|XMODIFIERS|INPUT_METHOD)=' "$envf" || true
+    fi
+    printf '%s\n' "$env_lines"
+  } > "$tmp_env" 2>>"$LOG" || {
+    need_fail "environment" "cannot prepare $envf"
+    rm -f "$tmp_env"
+    return 0
+  }
+  need_run "environment" install -m 644 "$tmp_env" "$envf"
+  rm -f "$tmp_env"
+  need_file "environment" "$envf"
+
+  # 默认输入法组：键盘 + 拼音（fcitx5-chinese-addons 提供）
+  cat > "$cfg/fcitx5/profile" <<'FCEOF' || need_fail "fcitx5-profile" "$cfg/fcitx5/profile"
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+FCEOF
+  need_file "fcitx5-profile" "$cfg/fcitx5/profile"
+
+  # 首次加载拼音时 fcitx 会弹“启用云拼音”通知；qorch 默认保持本地拼音，
+  # 预写 FirstRun=False 让首启不再出现这条打扰。该文件是平铺键，无小节。
+  cat > "$cfg/fcitx5/conf/pinyin.conf" <<'FCPEOF' || need_fail "fcitx5-pinyin-conf" "$cfg/fcitx5/conf/pinyin.conf"
+FirstRun=False
+FCPEOF
+  need_file "fcitx5-pinyin-conf" "$cfg/fcitx5/conf/pinyin.conf"
+
+  case "$desktop" in
+    kde)
+      cat > "$cfg/plasma-localerc" <<'PLEOF' || need_fail "plasma-localerc" "$cfg/plasma-localerc"
+[Formats]
+LANG=zh_CN.UTF-8
+
+[Translations]
+LANGUAGE=zh_CN:en_US
+PLEOF
+      need_file "plasma-localerc" "$cfg/plasma-localerc"
+      # KWin 的 Wayland 输入法前端：官方要求的入口是 fcitx5-wayland-launcher.desktop
+      # （由 KWin 作为特殊 Wayland 客户端拉起 fcitx5），KConfig 键名带 [$e]。
+      local kim="" f
+      for f in /usr/share/applications/fcitx5-wayland-launcher.desktop \
+               /usr/share/applications/org.fcitx.Fcitx5.desktop; do
+        if [ -f "$ROOTM$f" ]; then kim="$f"; break; fi
+      done
+      if [ -n "$kim" ]; then
+        {
+          printf '[Wayland]\n'
+          printf 'InputMethod[$e]=%s\n' "$kim"
+          printf 'VirtualKeyboardEnabled=true\n'
+        } > "$cfg/kwinrc" 2>>"$LOG" || need_fail "kwinrc" "$cfg/kwinrc"
+        need_file "kwinrc" "$cfg/kwinrc"
+      else
+        need_fail "kwinrc" "no fcitx5 desktop entry under $ROOTM/usr/share/applications"
+      fi
+      # KDE 6.8 的欢迎中心由 kded 插件按 plasma-welcomerc 的 LastSeenVersion
+      # 拉起，单藏自启项拦不住；从目标 pacman 库取 plasma-workspace 版本写进去，
+      # 让它认作已看过。旧版 Plasma 仍可能查自启项，那份隐藏文件继续保留。
+      local pwver="" d
+      for d in "$ROOTM"/var/lib/pacman/local/plasma-workspace-*; do
+        [ -d "$d" ] || continue
+        if [ -f "$d/desc" ]; then
+          pwver=$(awk '/^%VERSION%$/{getline; print; exit}' "$d/desc" 2>/dev/null)
+        fi
+        [ -n "$pwver" ] || pwver=$(basename "$d" | sed -E 's/^plasma-workspace-(.+)-[^-]+$/\1/')
+        [ -n "$pwver" ] && break
+      done
+      [ -n "$pwver" ] || pwver=6.8.4
+      pwver=$(printf '%s' "$pwver" | sed -E 's/-[^-]+$//')
+      printf '[General]\nLastSeenVersion=%s\n' "$pwver" \
+        > "$cfg/plasma-welcomerc" 2>>"$LOG" || need_fail "plasma-welcomerc" "$cfg/plasma-welcomerc"
+      need_file "plasma-welcomerc" "$cfg/plasma-welcomerc"
+      printf '[Desktop Entry]\nType=Application\nHidden=true\nName=plasma-welcome\n' \
+        > "$autodir/org.kde.plasma-welcome.desktop" 2>>"$LOG" || true
+      # KDE 下由 KWin 的 InputMethod 拉起 fcitx5，用户级自启隐藏，避免两个实例抢输入法。
+      cat > "$autodir/org.fcitx.Fcitx5.desktop" <<'FCEOFF' || need_fail "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+[Desktop Entry]
+Type=Application
+Exec=/usr/bin/fcitx5
+Name=Fcitx5
+Hidden=true
+X-GNOME-Autostart-enabled=false
+FCEOFF
+      need_file "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+      ;;
+    gnome)
+      cat > "$autodir/org.fcitx.Fcitx5.desktop" <<'FCEOFF' || need_fail "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+[Desktop Entry]
+Type=Application
+Exec=/usr/bin/fcitx5
+Name=Fcitx5
+Hidden=false
+X-GNOME-Autostart-enabled=true
+FCEOFF
+      need_file "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+      # GNOME Shell 51 仍会按 welcome-dialog-last-shown-version 决定是否首启
+      # 弹出欢迎导览；没有用户 gsettings 覆盖时，用系统级 dconf 键写入版本。
+      local gsver="" d
+      for d in "$ROOTM"/var/lib/pacman/local/gnome-shell-*; do
+        [ -d "$d" ] || continue
+        if [ -f "$d/desc" ]; then
+          gsver=$(awk '/^%VERSION%$/{getline; print; exit}' "$d/desc" 2>/dev/null)
+        fi
+        [ -n "$gsver" ] || gsver=$(basename "$d" | sed -E 's/^gnome-shell-(.+)-[^-]+$/\1/')
+        [ -n "$gsver" ] && break
+      done
+      [ -n "$gsver" ] || gsver=51.2
+      gsver=$(printf '%s' "$gsver" | sed -E 's/^[0-9]+://; s/-[^-]+$//')
+      local dprof="$ROOTM/etc/dconf/profile/user"
+      local dkey="$ROOTM/etc/dconf/db/local.d/00-qorch"
+      local dprof_tmp="${dprof}.qorch.tmp"
+      need_run "gnome-dconf-dirs" install -d "$ROOTM/etc/dconf/profile" "$ROOTM/etc/dconf/db/local.d"
+      {
+        printf 'user-db:user\nsystem-db:local\n'
+        if [ -f "$dprof" ]; then
+          grep -vE '^(user-db:user|system-db:local)[[:space:]]*$' "$dprof" || true
+        fi
+      } > "$dprof_tmp" 2>>"$LOG" || need_fail "gnome-dconf-profile" "$dprof"
+      need_run "gnome-dconf-profile" install -m 644 "$dprof_tmp" "$dprof"
+      rm -f "$dprof_tmp"
+      need_file "gnome-dconf-profile" "$dprof"
+      cat > "$dkey" <<DCEOF || need_fail "gnome-dconf-key" "$dkey"
+[org/gnome/shell]
+welcome-dialog-last-shown-version='$gsver'
+DCEOF
+      need_file "gnome-dconf-key" "$dkey"
+      if [ -x "$ROOTM/usr/bin/dconf" ]; then
+        if [ -n "$ROOTM" ]; then
+          if command -v arch-chroot >/dev/null 2>&1; then
+            need_run "gnome-dconf-update" arch-chroot "$ROOTM" dconf update
+          else
+            need_fail "gnome-dconf-update" "arch-chroot not available for $ROOTM"
+          fi
+        else
+          need_run "gnome-dconf-update" dconf update
+        fi
+      else
+        say "gnome: dconf binary not under $ROOTM; wrote system profile/key without compiling"
+      fi
+      # GNOME 上 fcitx5 只要当前 UI 不是 kimpanel 就会发 Wayland 诊断通知。
+      # Arch 官方仓库没有 kimpanel 扩展，用上游 HiddenNotifications 隐藏该提示；
+      # 该选项是 vector，落盘格式是数字键子节（0=...），不是一行逗号列表。
+      local fnotif="$cfg/fcitx5/conf/notifications.conf"
+      need_run "fcitx5-notif-dir" install -d "$cfg/fcitx5/conf"
+      cat > "$fnotif" <<'FCEOF' || need_fail "fcitx5-notifications" "$fnotif"
+[HiddenNotifications]
+0=wayland-diagnose-gnome
+FCEOF
+      need_file "fcitx5-notifications" "$fnotif"
+      ;;
+    xfce)
+      cat > "$autodir/org.fcitx.Fcitx5.desktop" <<'FCEOFF' || need_fail "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+[Desktop Entry]
+Type=Application
+Exec=/usr/bin/fcitx5
+Name=Fcitx5
+Hidden=false
+X-GNOME-Autostart-enabled=true
+FCEOFF
+      need_file "fcitx5-autostart" "$autodir/org.fcitx.Fcitx5.desktop"
+      ;;
+  esac
+}
+
 # ---------------------------------------------------------------- 10. bundle
 stage_bundle() {
   step "Put Qoder CLI into the new system"
@@ -1339,7 +1550,7 @@ stage_bundle() {
   # wanted to live there too. Three things on one mount point wrote files to
   # the wrong device. Use a private mount point.
   local ROOTM=/tmp/qorch-target
-  # 用户家目录：中文环境那一段（1136 行起）就要用，跟后面 CLI 搬运段共用一份。
+  # 用户家目录：桌面输入法配置和后面的 CLI 搬运段共用一份。
   # 以前只在 CLI 段定义，set -u 一撞就整段静默退出（status=1，屏幕卡 12/13）。
   local USERH=/home/arch
   # payload 只在 Ventoy 数据分区：/run/ventoy/QORCH（不再有 9p 宿主共享）。
@@ -1391,79 +1602,25 @@ stage_bundle() {
       "$ROOTM"/etc/systemd/system/multi-user.target.wants/qorch-firstboot.service \
       || need_fail "wants:qorch-firstboot" "ln -sfn failed"
   else
-    # 带桌面：首启交给 sddm/lightdm。tty9 的 lvgl 在这里是多余的，
+    # 带桌面：首启交给 sddm/gdm/lightdm。tty9 的 lvgl 在这里是多余的，
     # 还会抢 getty@tty1 —— 不搬二进制、不建 wants 链接（实测目标盘起 lvgl 就卡死）。
     say "desktop=$DESKTOP_CHOICE: skip lvgl first-boot units on target"
     if [ -e "$ROOTM"/etc/systemd/system/multi-user.target.wants/qorch-ui.service ]; then
       rm -f "$ROOTM"/etc/systemd/system/multi-user.target.wants/qorch-ui.service \
             "$ROOTM"/etc/systemd/system/multi-user.target.wants/qorch-firstboot.service 2>/dev/null || true
     fi
-    # 输入法环境变量：darch 那三条 + INPUT_METHOD。archinstall 不写这个文件。
-    if [ ! -f "$ROOTM"/etc/environment ] || ! grep -q 'GTK_IM_MODULE' "$ROOTM"/etc/environment 2>/dev/null; then
-      { [ -f "$ROOTM"/etc/environment ] && cat "$ROOTM"/etc/environment; } > /tmp/env.new 2>/dev/null || : > /tmp/env.new
-      printf 'GTK_IM_MODULE=fcitx\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\nINPUT_METHOD=fcitx\n' >> /tmp/env.new
-      install -Dm644 /tmp/env.new "$ROOTM"/etc/environment 2>>"$LOG" || warn "cannot write /etc/environment"
-      rm -f /tmp/env.new
-    fi
-    # 中文：locale.conf 给 zh_CN.UTF-8（见本段末尾），这里补齐让中文能生效、
-    # 能打出来的三件事。少一条，进桌面就是"没有中文"或"打不出中文"：
-    #   1) locale.gen 里 zh_CN.UTF-8 没生成 → KDE 切中文会静默退回 C
-    #   2) 没有 plasma-localerc → 格式（日期/数字）不跟中文
-    #   3) fcitx5 没自启 → 打不出中文
+    # 输入法/中文环境按桌面分开写：KDE 走 KWin Wayland 输入法前端；GNOME 走
+    # GDM + fcitx5 autostart/Wayland 前端并预置 dconf/通知配置；Xfce 沿用已验证的
+    # X11 四行环境变量。
+    configure_desktop_im "$ROOTM" "$USERH" "$DESKTOP_CHOICE"
+    # 中文 locale：locale.conf 给 zh_CN.UTF-8（见本段末尾），这里补齐
+    # locale.gen 并生成 locale-archive，否则进桌面是英文或中文显示成方块。
     if [ -f "$ROOTM"/etc/locale.gen ]; then
       need_run "locale.gen:en_US" sed -i -E 's/^#?[[:space:]]*(en_US\.UTF-8 UTF-8)/\1/' "$ROOTM"/etc/locale.gen
       need_run "locale.gen:zh_CN" sed -i -E 's/^#?[[:space:]]*(zh_CN\.UTF-8 UTF-8)/\1/' "$ROOTM"/etc/locale.gen
     else
       need_fail "locale.gen" "$ROOTM/etc/locale.gen missing"
     fi
-    install -d "$ROOTM$USERH/.config/autostart" 2>>"$LOG" || true
-    cat > "$ROOTM$USERH/.config/plasma-localerc" <<'PLEOF'
-[Formats]
-LANG=zh_CN.UTF-8
-
-[Translations]
-LANGUAGE=zh_CN:en_US
-PLEOF
-    need_file "plasma-localerc" "$ROOTM$USERH/.config/plasma-localerc"
-    # KWin 的 Wayland 输入法前端：不指定的话 fcitx5 每次登录都弹"Wayland 诊断"，
-    # 而且原生 Wayland 程序走不到输入法（只有 XWayland 能用）。这条就是那个弹窗
-    # 里让你去"系统设置 > 虚拟键盘"选的那一项，装的时候直接写好，用户不用点。
-    # 写不进去 = 首登还会弹那个窗，属于"说好了没做到"，按必需项记。
-    if [ -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
-      printf '[Wayland]\nInputMethod=/usr/share/applications/org.fcitx.Fcitx5.desktop\n' \
-        > "$ROOTM$USERH/.config/kwinrc" 2>>"$LOG" || need_fail "kwinrc:InputMethod" "$ROOTM$USERH/.config/kwinrc"
-    fi
-    # KDE 首次启动的欢迎页在装完的机器上只是噪音，藏掉
-    printf '[Desktop Entry]\nType=Application\nHidden=true\nName=plasma-welcome\n' \
-      > "$ROOTM$USERH/.config/autostart/org.kde.plasma-welcome.desktop" 2>>"$LOG" || true
-    # fcitx5 自启：.desktop 从包里拷，Exec/Hidden 覆写成确定的
-    if [ -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop ]; then
-      cp -f "$ROOTM"/usr/share/applications/org.fcitx.Fcitx5.desktop \
-            "$ROOTM$USERH/.config/autostart/" 2>>"$LOG" || true
-    fi
-    printf '[Desktop Entry]\nType=Application\nExec=/usr/bin/fcitx5\nName=Fcitx5\nHidden=false\nX-GNOME-Autostart-enabled=true\n' \
-      > "$ROOTM$USERH/.config/autostart/org.fcitx.Fcitx5.desktop" 2>>"$LOG" || true
-    need_file "fcitx5-autostart" "$ROOTM$USERH/.config/autostart/org.fcitx.Fcitx5.desktop"
-    # 默认输入法组：键盘 + 拼音（fcitx5-chinese-addons 提供）
-    install -d "$ROOTM$USERH/.config/fcitx5" 2>>"$LOG" || true
-    cat > "$ROOTM$USERH/.config/fcitx5/profile" <<'FCEOF'
-[Groups/0]
-Name=Default
-Default Layout=us
-DefaultIM=pinyin
-
-[Groups/0/Items/0]
-Name=keyboard-us
-Layout=
-
-[Groups/0/Items/1]
-Name=pinyin
-Layout=
-
-[GroupOrder]
-0=Default
-FCEOF
-    need_file "fcitx5-profile" "$ROOTM$USERH/.config/fcitx5/profile"
     # Qoder 桌面入口：装完就能继续用安装时那个账号的 qodercn；
     # 网页端/手机端用 qodercn-web 起本机 remote-control（首次在终端里配对，不偷偷常驻）。
     install -d "$ROOTM$USERH/.local/share/applications" "$ROOTM$USERH/Desktop" 2>>"$LOG" || true

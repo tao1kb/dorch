@@ -30,12 +30,12 @@ qorch = dorch 的衍生版：同一套 Arch 安装器骨架，**qoderclicn（Qod
 - 实现：`ui/main.c` 头部色板宏 = Quanya 令牌；红从 dorch 的"并入墨黑"恢复为 `#A82C22`，只做印（编号/失败）。
 - 文档：`docs/brand.md` 已按全雅规范重写，含"屏幕适配"一处说明。
 
-## 验证状态（2026-12-23）
+## 验证状态（2026-12-24 更新）
 | 项 | 状态 |
 |---|---|
 | 命名替换残留（仓内文本） | ✅ 0 |
 | bash -n / py_compile | ✅ 通过 |
-| 单测：stage_login / login_completion / plan 包注入 / plan 桌面注入 / plan 诊断 / validate / ui-filter / bundle 契约 / mirror / prefer_disk_boot / gfx / boot 干净度 / 下载透明度 / 确认页摘要与 qodercn 复用 | ✅ 全过（见 `tests/`） |
+| 单测：stage_login / login_completion / plan 包注入 / plan 桌面注入 / plan 诊断 / validate / ui-filter / bundle 契约 / mirror / prefer_disk_boot / gfx / boot 干净度 / 下载透明度 / 确认页摘要与 qodercn 复用 / 桌面输入法契约 / zh-verify 临时根自检 | ✅ 16 项全过（见 `tests/`；`test_desktop_im.sh` 36/36，`zh-verify.sh --self-test` 7/7） |
 | UI 按 Quanya 色板重编（复核页 6 行清单 + 下载透明度 + 浏览器扫码文案） | ✅ 1102104 字节，md5 `63bbcb82125f6903b7f1a32bf044e05f` |
 | 二进制内嵌 `/run/qorch` 契约 | ✅ 14/14 与源码一致（`verify-ui-source.sh --strict`） |
 | 引擎切换 qoderclicn | ✅ 2026-12-23 QEMU live 实测：现场下载 91.6 MB（速度/ETA 上屏）→ 扫码登录 → `--max-turns 30` 起草方案成功、校验全 PASS、dry-run 通过 → archinstall 写入 /dev/vdb 成功（seal=ok）→ bundle 写入 qoderclicn 1.2.4 与 machine 记录 |
@@ -46,6 +46,7 @@ qorch = dorch 的衍生版：同一套 Arch 安装器骨架，**qoderclicn（Qod
 | qodercn 复用到目标机 + 网页入口 | ⚠️ 安装收尾复制 `/run/qoder-cn` → `/home/arch/.qoder-cn`（go-rwx、去 tmp/logs/锁）、`qodercn`/`qorch-cli` 别名、`qodercn-web`（`qoderclicn remote-control`）、桌面「Qoder CLI」「Qoder 网页 / 手机远程」、SUMMARY 用法均已实现并有源码/单测；2026-12-23 QEMU 全新安装后目标机 `qodercn status --output json` 返回 `logged_in:true`（`auth_source=local`、`login_method=browser`），CLI 免扫码复用 ✅；`ui.language=zh-CN` 默认中文已入 live/目标/首启配置与单测（隔离 HOME 实测 TUI 中文，新 payload 全新安装实机验证 ⬜）；remote-control 实际配对仍 ⬜ |
 | Xfce4 完整安装 + bundle | ✅ 2026-12-23 QEMU live：archinstall `Installation completed without any errors`、`seal=ok`；目标盘 `/opt/qoder-cli/qoderclicn` 与 live sha256 一致（`421e0b87…`）且 `--version` 报 1.2.4；`/var/lib/qorch/machine/` 5 件、`/var/log/qorch-config.json`、Xfce4/lightdm/`zh_CN.UTF-8` 齐全；桌面路径跳过 lvgl firstboot 单元 |
 | 目标盘冷启动进 Xfce4 桌面 | ✅ 2026-12-23 安装后关闭 live VM，只用 OVMF + 目标盘启动（不带 `-kernel`/ISO/Ventoy 数据盘），截图确认直接进 Xfce4 中文桌面（任务栏、桌面图标、用户 arch）；本次是上一版安装的盘，确认页摘要与 qodercn 登录复用未含在内 |
+| KDE / GNOME 桌面路径（QEMU 桌面台架） | ✅ 2026-12-24：20 GiB 目标盘真实装包（与 `provider/plan.sh` MAP 一致）+ 真实 `configure_desktop_im` + 目标盘不带介质冷启动；KDE SDDM 自动登录 Plasma Wayland、29 项 PASS（`kde-report.txt`），GNOME GDM 自动登录 GNOME 51.2 Wayland、43 项 PASS（`gnome-report.txt`）；`ksecretd` 存活、欢迎中心/导览抑制、fcitx 诊断与云拼音通知 0（`notify_method_calls: 0`）；KRunner / `gnome-text-editor` 实测中文候选并上屏（`typing/`）；边界：未重走 qorch live 向导/扫码/archinstall，GNOME Shell 总览候选需 kimpanel（未打包），证据 `~/qorch-work/vm-desktop/` |
 | Ventoy 冷启动 / systemd 实机 | ⬜ 真机未验（QEMU 等价启动已验） |
 | GitHub 分支发布（`tao1kb/dorch` → `qoder`） | ✅ 2026-12-23 推送；独立历史，不合并上游 `master` / `cbrch` |
 

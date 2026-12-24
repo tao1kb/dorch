@@ -111,7 +111,7 @@ rules = """
    但桌面是主路径，接受这个代价。
 9. bootloader 用 Systemd-boot（UEFI）。kernels 用 ["linux"]。
 10. profile_config：desktop 只能是 KDE Plasma / GNOME / Xfce4，或者 null（不装桌面）。
-    装桌面就配 sddm（KDE）或 lightdm-gtk-greeter（GNOME/Xfce4）。
+    装桌面就配 sddm（KDE）、gdm（GNOME）或 lightdm-gtk-greeter（Xfce4）。
     注意：用户在向导里已经现场选过桌面（desktop.choice），你的 desktop 会被
     覆盖成那个选择——不要自作主张给 null，按用户选的写。
     profile_config.gfx_driver 同样由脚本按硬件快照覆盖，你不要填，填了也会被改。
@@ -583,14 +583,15 @@ GFX = pick_gfx(hwpath)
 
 c = json.load(open(p, encoding="utf-8"))
 # (profile 名, archinstall 的 greeter 值, systemd 服务名, 追加包)
-# greeter 必须是 archinstall GreeterType 的枚举值：GNOME/Xfce 是
-# "lightdm-gtk-greeter"（"lightdm" 会直接 ValueError），服务名才是 "lightdm"。
+# greeter 必须是 archinstall GreeterType 的枚举值：GNOME 用 "gdm"（与
+# archinstall GnomeProfile 默认一致），Xfce 用 "lightdm-gtk-greeter"（"lightdm"
+# 会直接 ValueError），服务名才是 "lightdm"。
 MAP = {
     "kde":   ("KDE Plasma", "sddm", "sddm",
               ["plasma-desktop", "sddm", "pipewire-pulse", "fcitx5-im",
                "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
-    "gnome": ("GNOME", "lightdm-gtk-greeter", "lightdm",
-              ["gnome", "lightdm", "pipewire-pulse", "fcitx5-im",
+    "gnome": ("GNOME", "gdm", "gdm",
+              ["gnome", "gdm", "pipewire-pulse", "fcitx5-im",
                "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
     "xfce":  ("Xfce4", "lightdm-gtk-greeter", "lightdm",
               ["xfce4", "lightdm", "pipewire-pulse", "fcitx5-im",

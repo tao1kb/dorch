@@ -9,7 +9,7 @@
 
 **界面是 lvgl 画的，不是终端里的选择题。** 进门 `ui_start()` 就 `chvt 9` 起 lvgl，之后每个提问、每张确认页都画在 tty9 上；tty1 的字符输出只当日志，tty2 留一个 root shell 兜底。lvgl 真起不来时向导会退回控制台，并在日志里写 `lvgl front end failed to start` —— 这种降级会留痕，不会假装界面在。2026-12-22 首轮真装的首屏与登录页截图在证据轮次 `2026-12-22-kde-01/shots/`（见文末「证据在哪」）。
 
-> **这一页的读法。** 本页由 qorch 项目整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-23（qoderclicn 引擎 + Xfce4 QEMU 安装/目标盘重启 + 确认页摘要 / qodercn 复用与默认中文）。
+> **这一页的读法。** 本页由 qorch 项目整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-24（KDE / GNOME QEMU 桌面台架：真实装包 + 真实 `configure_desktop_im` + 目标盘冷启动、GNOME 实测中文打字；Xfce4 live 完整安装 + qoderclicn 复用与默认中文）。
 > 全页只用三种记号，看到就知道深浅：
 >
 > | 记号 | 意思 |
@@ -26,8 +26,8 @@
 | --- | --- |
 | 它是什么 | 官方 Arch live + Ventoy 外挂，U 盘上跑向导，装完是一台能开机的 Arch |
 | 谁在干活 | 模型写 `archinstall` 配置；脚本补机械字段、跑校验；`archinstall` 自己装；最后一个键由你按 |
-| 现在能装吗 | 能。KDE（豆包时期真装）与 Xfce4（2026-12-23 QEMU live 完整安装 + `qoderclicn` bundle + `seal` 复核，随后目标盘不带安装介质冷启动进 Xfce4 中文桌面）均已跑通；确认页新摘要已过截图核对，qoder 登录配置复用已在全新安装后复验（`logged_in:true`）；真机 Ventoy 冷启动、新 payload 目标机中文界面实机验证仍 ⬜（见状态节） |
-| 现在装不了什么 | GNOME /「保持命令行」尚未完整安装复验；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
+| 现在能装吗 | 能。Xfce4 于 2026-12-23 走完 QEMU live 完整安装 + `qoderclicn` bundle + `seal` 复核 + 目标盘冷启动进中文桌面；KDE / GNOME 于 2026-12-24 用独立桌面台架跑通（真实装包、真实 `configure_desktop_im`、目标盘不带介质冷启动进中文桌面；GNOME `gnome-text-editor` 与 KDE KRunner 均实测 `nihao` → 你好）。真机 Ventoy 冷启动、新 payload 目标机中文界面实机验证、KDE/GNOME 的 qorch live 向导/扫码全链路仍 ⬜（见状态节） |
+| 现在装不了什么 | 「保持命令行」尚未完整安装复验；KDE / GNOME 只验到桌面台架，未在 qorch 当前分支重走 live 向导 + 扫码 + archinstall；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
 | 它不做什么 | 不做自有 ISO、不预置 rootfs、不碰你的密码、不提供"跳过校验"开关 |
 
 ## 它是怎么跑的
@@ -143,7 +143,7 @@ archinstall --config archinstall.json --creds creds.json
 3. **你**：确认页给 6 行以内自然语言摘要（用哪块磁盘及容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别），核对后按 1 才继续。
 4. **不猜**：模型拿不到密码，也决定不了目标盘 —— 盘是你在"选盘"那一步选的。
 
-## 状态（2026-12-23）
+## 状态（2026-12-24）
 
 先摆验过的，再摆没验的，最后摆验过但有边界的。✅ 后面都写出处；写不出出处的，不算。
 
@@ -161,16 +161,20 @@ archinstall --config archinstall.json --creds creds.json
 | 目标系统免二次扫码 | ✅ `qodercn status --output json` 返回 `logged_in:true`（`auth_source=local`、`login_method=browser`） |
 | 目标系统 Web / 手机入口 | ⚠️ `qodercn-web`、桌面入口与 `remote-control` 调用已接好；实际配对与远程执行仍 ⬜ |
 
-### 二、桌面与中文：KDE / Xfce4 安装链路已验，其余两条没跑过
+### 二、桌面与中文：KDE / GNOME / Xfce4 已验，保持命令行待验
 
 | 项 | 状态 |
 | --- | --- |
 | 安装期桌面四选一 · KDE 路径（dorch 时期） | ✅ 实装：`archinstall.json` 里 `greeter=sddm`、`profile={"main":"Desktop","details":["KDE Plasma"]}`（强制覆盖模型输出） |
+| ↳ KDE（2026-12-24 QEMU 桌面台架） | ✅ 20 GiB 目标盘真实装包（与 `provider/plan.sh` 的 MAP 一致）+ 真实 `configure_desktop_im` + 目标盘不带介质冷启动：SDDM 自动登录 Plasma Wayland，`/etc/environment` 仅 `XMODIFIERS`，`kwinrc` 指向 `fcitx5-wayland-launcher.desktop`，欢迎中心已抑制，`ksecretd` 存活且无目录权限错误，fcitx 诊断/云拼音通知 0（`notify_method_calls: 0`），KRunner 实测中文输入；29 项台架检查全 PASS（`~/qorch-work/vm-desktop/kde-report.txt`、`kde-1.png`、`typing/kde-fresh-typing-*.png`）。边界：不是 qorch live 向导/扫码全链路 |
 | ↳ Xfce4（QEMU live 完整安装 + 目标盘重启） | ✅ 2026-12-23 真装走通：`archinstall` 完成、`seal=ok`，目标盘 Xfce4/lightdm/`zh_CN.UTF-8` 与 `qoderclicn 1.2.4`、machine 记录齐全，桌面路径跳过 lvgl 首启单元；随后只接 OVMF + 目标盘冷启动（不带 `-kernel`/ISO/Ventoy 数据盘），截图确认直接进 Xfce4 中文桌面（目标盘为本次安装产物） |
-| ↳ GNOME /「保持命令行」 | ⬜ 代码写了，尚未完整安装复验 |
-| 目标机首启进图形登录页 | ✅ KDE 冷启动直接到 `sddm` 中文页「选择用户并输入密码」；Xfce4 目标盘冷启动直接进 `lightdm` + Xfce4 中文桌面，不再是 tty9 lvgl |
+| ↳ GNOME（2026-12-24 QEMU 桌面台架） | ✅ 20 GiB 目标盘真实装包（`gnome gdm fcitx5...`）+ 真实 `configure_desktop_im` + 目标盘冷启动：GDM 自动登录 GNOME 51.2 Wayland，系统 dconf 标记欢迎导览已看（无 gnome-tour），无锁屏警告，`/etc/environment` 不设全局 `GTK_IM_MODULE`，fcitx 诊断与云拼音通知均为 0（`notify_method_calls: 0`）；43 项台架检查全 PASS（`gnome-report.txt`、`gnome-1.png`）。保留 VM 在 `gnome-text-editor` 实测 `nihao` → 你好（`typing/gnome-fresh-typing-*.png`）。边界同上 |
+| ↳ 保持命令行 | ⬜ 代码写了，尚未完整安装复验；目标机首启出码见下方独立行 |
+| 目标机首启进图形登录页 | ✅ KDE 冷启动直接到 `sddm` 中文页「选择用户并输入密码」；GNOME 冷启动到 `gdm` 自动登录 GNOME Wayland 桌面；Xfce4 目标盘冷启动直接进 `lightdm` + Xfce4 中文桌面，不再是 tty9 lvgl |
 | 桌面中文 | ✅ KDE 的 Kicker 菜单全中文（常用应用程序 / 全部应用程序 / 帮助 / 工具 / 开发 / 系统 / 影音 / 常用位置 / 睡眠 / 重启 / 关机 / 会话）。`/etc/locale.conf` 只写 `LANG=zh_CN.UTF-8` —— 多写一行 `LC_MESSAGES=C.UTF-8` 就会把 gettext 优先级顶掉，这是本次踩实的根因 |
-| 中文输入法 | ✅ fcitx5 + 拼音：键入 `nihao` 出候选「你好 / 你毫 / 你号 / 你耗」 |
+| 中文输入法 | ✅ fcitx5 + 拼音：Xfce4 已验；GNOME 2026-12-24 新目标盘保留 VM 的 `gnome-text-editor` 实测 `nihao` 出候选并空格上屏“你好”（`typing/gnome-fresh-typing-1-candidate.png`、`gnome-fresh-typing-2-committed.png`）；KDE 同轮保留 VM 的 KRunner 搜索框实测 `nihao` 出候选并空格上屏“你好”（`typing/kde-fresh-typing-2-candidate.png`、`kde-fresh-typing-3-committed.png`）。Wayland 诊断通知与「启用云拼音」首启提示已隐藏/预关闭，两桌面台架 `notify_method_calls: 0`。⚠️ GNOME Shell 总览输入框候选依赖 kimpanel，未装第三方扩展，见第五节 |
+| KDE 欢迎中心 / ksecretd | ✅ 2026-12-24 台架：`plasma-welcomerc` 的 `LastSeenVersion=6.8.4` + 自启项隐藏，无欢迎中心进程/日志；`~/.local`、`~/.local/share`、`~/.local/share/kwalletd` 属主 1000:1000，`ksecretd` 存活、dbus 激活正常、无权限错误（`kde-report.txt`）；KRunner 实测中文输入。边界：台架未走完整 live 向导；Xfce4 无 kwallet，不适用 |
+| fcitx「Wayland 诊断」弹窗 | ✅ 2026-12-24 KDE/GNOME 台架均 `notify_wayland_diag_lines: 0`、`notify_method_calls: 0`：KDE 只留 `XMODIFIERS` + KWin 拉起 `fcitx5-wayland-launcher`；GNOME 用上游 `HiddenNotifications` 隐藏诊断通知并预写 `pinyin.conf FirstRun=False` 关闭云拼音提示（`notify_cloudpinyin_lines: 0`）。⚠️ GNOME Shell 总览候选需 kimpanel（官方仓库无），见第五节 |
 | 目标机启用的单元 | ✅ `multi-user.target.wants` 只有 `NetworkManager.service` 与 `remote-fs.target`，**没有** lvgl / firstboot 登录单元 |
 | 无桌面路径的 lvgl 登录页 | ✅ tty9 常驻，中文零方块（`freetype2` + `wqy-microhei` + 1.09MB 二进制）。**只管「保持命令行」的机器**，桌面路径不启用 |
 | 目标系统首启出码 | ⬜ `qorch-firstboot.service` 调 `firstboot-login`：已登录则跳过，否则 `qoderclicn login` 出码，PNG 落到 `/tmp/qr.png`，lvgl 300ms 轮询画成卡片；仅「保持命令行」路径，待 VM/实机复验 |
@@ -196,16 +200,19 @@ archinstall --config archinstall.json --creds creds.json
 
 | 项 | 现状 |
 | --- | --- |
-| GNOME / Xfce4 /「保持命令行」三条路径 | ⚠️ Xfce4 已于 2026-12-23 QEMU live 完整安装并目标盘冷启动进桌面，qodercn 登录配置复用已在全新安装后复验；确认页新摘要已过截图核对，含默认中文配置的新 payload 待全新安装实机复验；GNOME 与「保持命令行」仍未完整安装复验，⬜ |
+| 保持命令行路径 | ⬜ 代码写了，目标机「保持命令行」首启出码（`qorch-firstboot.service` / lvgl 中文首屏 / 扫码）尚未完整安装复验 |
+| KDE / GNOME 的 qorch live 向导全链路 | ⬜ 2026-12-24 桌面台架已验真实装包、真实 `configure_desktop_im` 与目标盘冷启动；qorch live 向导里的扫码、模型配置、archinstall 真装与 bundle 尚未在这两条桌面路径上重跑（KDE 有 dorch 时期真装记录） |
 | `gfx_driver` 实机拉包 | ⬜ 字段级 12 个用例全对（TU/GA/AD/GB → `nvidia-open` 内核模块；Pascal / 认不出代号 → `nouveau`；AMD / Intel / 混合显卡 / 无 GPU / probe 损坏 → `All open-source`）。但 QEMU 的 GPU 是虚拟设备，探针拿不到真厂商名，所以**没在真机上验过拉包**。AMD 与 Intel 不切分支：`All open-source` 已含其驱动共 11 个包，Intel 分支 6 个、AMD 分支 4 个，切过去是减配 |
-| `ksecretd` 首启崩溃 | ⬜ 2026-12-22 全新安装里仍崩两次（pid 930/943，SIGABRT + core）。根因在目标机 journal 里查实：`pam_kwallet5: Couldn't create directory: /home/arch/.local/share/kwalletd because: 13-权限不够` → `ksecretd: Cannot create wallet save location!`。真正的漏洞不是"没 chown"，而是 **chown 的时机**：`chown -R 1000:1000 $HOME` 跑在 locale / 输入法那一段，`~/.local` 那时还不存在；`~/.local/share` 是后面 CLI 段用 root `install -d` 建的，属主又成 `root:root`。本轮已在该 `install -d` 后补 `chown 1000:1000 ~/.local ~/.local/share`，**代码已改，待下一轮全新安装复验** —— 这一行在你看到复验记录之前，不算已验 |
-| fcitx「Wayland 诊断」弹窗 | ⬜ 2026-12-22 全新安装里仍弹。安装流程确实写了 `~/.config/kwinrc` 的 `[Wayland] InputMethod=/usr/share/applications/org.fcitx.Fcitx5.desktop`（盘上已核对），`/etc/environment` 四行也齐，弹窗照旧。弹窗自己的文案是「检测到设置了 GTK_IM_MODULE 和 QT_IM_MODULE 而且 Wayland 输入法前端正在正常工作」，**触发源更像 `/etc/environment` 里那四行**（Wayland 前台已经在工作，`GTK_IM_MODULE`/`QT_IM_MODULE` 反而多余），与 `kwinrc` 那行无关。这一条只做了归因、**没有改代码**：动的是中文输入路径，得有一轮全新安装 + 中文输入复验才敢改 |
 | `zh-verify.sh` 在真实目标系统首启后跑 | ⬜ 脚本就绪，只到临时根自检 |
+
+> 2026-12-24：`ksecretd` 与 fcitx「Wayland 诊断」弹窗已由 KDE / GNOME 桌面台架复验（见第二节）；范围是真实装包 + 真实 IM 配置 + 目标盘冷启动，不是 live 向导全链路，Xfce4 不涉及 kwallet。
 
 ### 五、验过但有边界
 
 | 项 | 边界在哪 |
 | --- | --- |
+| GNOME Shell 总览输入框 | ⚠️ 桌面应用（`gnome-text-editor`）中文输入已实测；GNOME Shell 总览 / 活动搜索的输入候选需要 kimpanel 扩展，Arch 官方仓库未提供，qorch 不打包第三方扩展，不把它算进已验范围 |
+| 桌面台架 vs 完整 live 向导 | ⚠️ 2026-12-24 KDE/GNOME 台架使用真实包集合、真实 `configure_desktop_im` 与目标盘冷启动，验证的是桌面、登录管理器、输入法与首启配置；未在 qorch 当前分支重走 live 向导扫码 / 模型起草 / archinstall / bundle 全链路 |
 | 首启扫码闭环 | ⚠️ QMP / HMP / VNC 键盘注入全都失败过，扫码是**人工值守真验**，不宣称全自动 |
 | CLI 风控 | ⚠️ 曾遇 `Access denied`、设备 ID 变化、`login_required`；风控期间由作者用 CodeBuddy 继续本地验证，衍生品是独立仓 **cbrch**，本仓运行时定位不变 |
 
@@ -224,7 +231,7 @@ archinstall --config archinstall.json --creds creds.json
 
 ## 目标系统首启登录（三步自动跑，扫码那一下要人）
 
-> 适用范围：**选择「保持命令行」的机器**。选了桌面（KDE / GNOME / Xfce4）的机器不进这条链，装完直接由 `sddm` / `lightdm` 接管登录。
+> 适用范围：**选择「保持命令行」的机器**。选了桌面（KDE / GNOME / Xfce4）的机器不进这条链，装完直接由 `sddm` / `gdm` / `lightdm` 接管登录。
 
 1. `qorch-ui.service`（目标机）/ `qorch-ui-live.service`（live）起 lvgl 到 tty9，先显示"等待您自备的 CLI 生成二维码…"。
 2. `qorch-firstboot.service`（oneshot）跑 `/usr/local/lib/qorch/firstboot-login`：等网（最多 60s，失败写 `no-network` 到 `/tmp/qorch-login-state`，**不阻塞系统**）→ 若安装收尾复制来的 `/home/arch/.qoder-cn` 存在且 `qoderclicn status --output json` 报 `logged_in:true`，直接写 `signed-in` 退出 → 否则 `qoderclicn login` 打印 device URL，`qrencode` 画 `/tmp/qr.png`（URL 只进 0600 临时文件，不写日志）。
@@ -324,6 +331,7 @@ qorch/
 - [`docs/QORCH-FORK.md`](docs/QORCH-FORK.md) —— 与 dorch 的派生关系、命名映射及验证状态
 - [`docs/audit-2026-12-19.md`](docs/audit-2026-12-19.md) —— 这一版为什么推倒重来
 - [`docs/ACCEPTANCE-CHECKLIST.md`](docs/ACCEPTANCE-CHECKLIST.md) —— 照着跑就能验收的清单，每轮真装复制一份填
+- 桌面路径台架证据（2026-12-24）：`~/qorch-work/vm-desktop/`（`kde-report.txt`、`gnome-report.txt`、`kde-*.png`、`gnome-*.png`、`typing/gnome-fresh-typing-*.png`、`typing/kde-fresh-typing-*.png`、`serial-*-cold.log`），运行日志 `~/qorch-work/desktop-{kde,gnome}-*.log`；脚本 `scripts/run-vm-desktop-test.sh`、`scripts/test/vm-desktop-*.sh`、`scripts/test/qmp-shot.py`
 - [`docs/live-pitfalls.md`](docs/live-pitfalls.md) —— 踩过的坑，按编号
 - [`docs/FLOW.md`](docs/FLOW.md) —— 早期流程的设计理由（文中流程已过时，留着记"当初为什么那样想"）
 - [`docs/RELEASE-NOTES-2026-12-21.md`](docs/RELEASE-NOTES-2026-12-21.md) —— 基线发布说明，含 2026-12-22 的三处口径修正

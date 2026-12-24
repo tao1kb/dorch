@@ -3,8 +3,8 @@
 
 钉的口径（2026-12-23 XFCE 路径暴露的两个真洞）：
   - GFX 必须真的从 gfx.pick_gfx 算出来（以前只有 import，没有赋值，选桌面直接 NameError）
-  - greeter 必须是 archinstall GreeterType 的枚举值：lightdm-gtk-greeter / sddm；
-    services 里写的才是 systemd 服务名 lightdm / sddm
+  - greeter 必须是 archinstall GreeterType 的枚举值：gdm / lightdm-gtk-greeter / sddm；
+    services 里写的才是 systemd 服务名 gdm / lightdm / sddm
 """
 
 import json
@@ -74,8 +74,8 @@ for choice, prof, greeter, svc, pkgs in [
     ("xfce", "Xfce4", "lightdm-gtk-greeter", "lightdm",
      ["xfce4", "lightdm", "pipewire-pulse", "fcitx5-im",
       "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
-    ("gnome", "GNOME", "lightdm-gtk-greeter", "lightdm",
-     ["gnome", "lightdm", "pipewire-pulse", "fcitx5-im",
+    ("gnome", "GNOME", "gdm", "gdm",
+     ["gnome", "gdm", "pipewire-pulse", "fcitx5-im",
       "fcitx5-chinese-addons", "noto-fonts-cjk", "wqy-microhei"]),
     ("kde", "KDE Plasma", "sddm", "sddm",
      ["plasma-desktop", "sddm", "pipewire-pulse", "fcitx5-im",

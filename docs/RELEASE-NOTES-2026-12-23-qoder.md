@@ -1,4 +1,4 @@
-# qorch · qoder 分支发布说明（2026-12-23）
+# qorch · qoder 分支发布说明（2026-12-23，2026-12-24 补记）
 
 **一句话：用官方 Arch live 启动，跟着屏幕点几下，重启就是一台能进中文桌面的 Arch；登录一次 qoderclicn，新系统里直接接着用。**
 
@@ -53,10 +53,19 @@ Xfce4 桌面、`lightdm`、`fcitx5` 中文输入法完整安装，装完只接�
 - 目标机 `qodercn status --output json` 返回 `logged_in:true`，登录配置免二次扫码复用。
 - 隔离 HOME 下实测 `ui.language=zh-CN` 让交互 TUI 显示中文；安装向导修改、登录收尾、包注入、locale、UI 过滤、下载进度等单测全过。
 
+### 2026-12-24 补记：KDE / GNOME 桌面台架复验
+
+以下走独立桌面台架（真实装包 + 真实 `configure_desktop_im` + 目标盘不带介质冷启动），不是 qorch live 向导全链路：
+
+- **KDE**：20 GiB 目标盘真实装包，SDDM 自动登录 Plasma Wayland；`/etc/environment` 仅 `XMODIFIERS`，`kwinrc` 指向 `fcitx5-wayland-launcher.desktop`；欢迎中心已抑制；`~/.local/share/kwalletd` 属主 1000:1000、`ksecretd` 存活且无权限错误；fcitx 诊断与云拼音通知为 0（`notify_method_calls: 0`）；KRunner 实测 `nihao` 候选并上屏“你好”；29 项检查全 PASS。
+- **GNOME**：20 GiB 目标盘真实装包，改用 GDM 自动登录 GNOME 51.2 Wayland（避开 LightDM 下的锁屏警告）；系统 dconf 标记欢迎导览已看，无 `gnome-tour`；`/etc/environment` 不设全局 `GTK_IM_MODULE`；fcitx 通知配置隐藏 Wayland 诊断，`pinyin.conf` 写 `FirstRun=False` 关闭首次“启用云拼音”提示，两通知计数均为 0；`gnome-text-editor` 实测 `nihao` 候选并上屏“你好”；43 项检查全 PASS。
+- `tests/test_desktop_im.sh` 新增三桌面输入法配置契约（36/36），`tests/zh-verify.sh --self-test` 覆盖临时根 7/7；证据（报告、截图、打字截图 `typing/`）在 `~/qorch-work/vm-desktop/`。
+- 边界：GNOME Shell 总览 / 活动搜索输入候选依赖 kimpanel 扩展，Arch 官方仓库未提供，未打包第三方扩展。
+
 边界和还没验的，照实写：
 
 - 没在真实硬件 + 真实 Ventoy U 盘上做过冷启动，也没在真盘上复验安装包缓存（QEMU 等价路径和本地 HTTP 单测已过）。
-- GNOME 与「保持命令行」两条路径尚未完整安装复验；目标机「保持命令行」首启出码待 VM/实机复验。
+- 「保持命令行」路径尚未完整安装复验，目标机首启出码待 VM/实机复验；KDE / GNOME 只验到上述桌面台架，qorch live 向导里的扫码、模型起草、archinstall 与 bundle 全链路尚未在这两条桌面路径重跑。
 - 含默认中文配置的新 payload 还未做一次全新安装后的 TUI 中文实机核验（隔离 HOME 已验证配置生效）。
 - `qodercn-web` 的 remote-control 实际配对与网页/手机端远程执行未验。
 - `gfx_driver` 只到字段级单测，真机显卡拉包未验。

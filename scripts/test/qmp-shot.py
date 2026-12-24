@@ -19,17 +19,20 @@ def qmp(sock_path, cmds):
     s.connect(sock_path)
     f = s.makefile("rwb")
 
+    def read_msg():
+        line = f.readline()
+        if not line:
+            raise RuntimeError("QMP 连接断开")
+        return json.loads(line)
+
     def recv():
         # 跳过无关事件，直到拿到 return/error
         while True:
-            line = f.readline()
-            if not line:
-                raise RuntimeError("QMP 连接断开")
-            msg = json.loads(line)
+            msg = read_msg()
             if "return" in msg or "error" in msg:
                 return msg
 
-    recv()  # greeting
+    read_msg()  # greeting（没有 return/error，不能交给 recv 循环等）
     out = []
     for c in cmds:
         f.write((json.dumps(c) + "\n").encode())
