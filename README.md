@@ -2,82 +2,68 @@
 
 > 发布分支：[`tao1kb/dorch` → `qoder`](https://github.com/tao1kb/dorch/tree/qoder)。qorch 是从 dorch 派生的 Qoder CN 版本，保持独立 git 历史，不合并上游 `master` / `cbrch`。
 
-**一个把 Arch Linux 装进硬盘的安装器，装完能直接进中文桌面。**
-插上 U 盘，启动官方 Arch live，跟着向导点几下：模型负责写 `archinstall` 配置，脚本负责卡安全门禁，`archinstall` 负责真的装。
+**把 Arch Linux 装进硬盘，装完直接是中文桌面。一个成品包、四步走完，要你动手的只有五件事。**
 
-不自建 ISO，不预置 rootfs —— **官方 live + Ventoy 外挂**。向导、探针与启动脚本都住在 U 盘上，开机由 `systemd.run` 注入；qoderclicn 运行时不在盘里，登录阶段现场下载到内存盘并校验。这样做的好处很实在：Arch 上游怎么变，这里都不用跟。
+qorch 不自建 ISO、不预置 rootfs：官方 Arch live 原样启动，向导、探针和 `archinstall` 配置以 Ventoy 外挂的形式住在 U 盘上。每个问题、每张确认页都画在屏幕上（lvgl 界面，不是终端选择题）；你只需要扫码、选盘、选桌面、核对确认页、设密码，其余交给模型与脚本。
 
-**界面是 lvgl 画的，不是终端里的选择题。** 进门 `ui_start()` 就 `chvt 9` 起 lvgl，之后每个提问、每张确认页都画在 tty9 上；tty1 的字符输出只当日志，tty2 留一个 root shell 兜底。lvgl 真起不来时向导会退回控制台，并在日志里写 `lvgl front end failed to start` —— 这种降级会留痕，不会假装界面在。2026-12-22 首轮真装的首屏与登录页截图在证据轮次 `2026-12-22-kde-01/shots/`（见文末「证据在哪」）。
-
-> **这一页的读法。** 本页由 qorch 项目整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-24（KDE / GNOME QEMU 桌面台架：真实装包 + 真实 `configure_desktop_im` + 目标盘冷启动、GNOME 实测中文打字；Xfce4 live 完整安装 + qoderclicn 复用与默认中文）。
-> 全页只用三种记号，看到就知道深浅：
->
-> | 记号 | 意思 |
-> | --- | --- |
-> | ✅ | 验过，能指到日志、文件或截图的哪一行 |
-> | ⬜ | 没验过，或者动手了没验通。**不写成"已完成"** |
-> | ⚠️ | 验过，但有边界；边界写在同一行里，不另外藏 |
->
-> 拿不出出处的一律 ⬜。这是本页唯一的硬规矩。
-
-## 三十秒
-
-| 问题 | 回答 |
-| --- | --- |
-| 它是什么 | 官方 Arch live + Ventoy 外挂，U 盘上跑向导，装完是一台能开机的 Arch |
-| 谁在干活 | 模型写 `archinstall` 配置；脚本补机械字段、跑校验；`archinstall` 自己装；最后一个键由你按 |
-| 现在能装吗 | 能。Xfce4 于 2026-12-23 走完 QEMU live 完整安装 + `qoderclicn` bundle + `seal` 复核 + 目标盘冷启动进中文桌面；KDE / GNOME 于 2026-12-24 用独立桌面台架跑通（真实装包、真实 `configure_desktop_im`、目标盘不带介质冷启动进中文桌面；GNOME `gnome-text-editor` 与 KDE KRunner 均实测 `nihao` → 你好）。真机 Ventoy 冷启动、新 payload 目标机中文界面实机验证、KDE/GNOME 的 qorch live 向导/扫码全链路仍 ⬜（见状态节） |
-| 现在装不了什么 | 「保持命令行」尚未完整安装复验；KDE / GNOME 只验到桌面台架，未在 qorch 当前分支重走 live 向导 + 扫码 + archinstall；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
-| 它不做什么 | 不做自有 ISO、不预置 rootfs、不碰你的密码、不提供"跳过校验"开关 |
+- **装起来省事**：成品包解压到 Ventoy 数据盘根目录，开机按 F6 选中，跟着中文界面点几下。
+- **装完就能用**：中文桌面（KDE / GNOME / Xfce4）+ fcitx5 拼音 + `qoderclicn` 登录态一起就位，免二次下载、免二次扫码。
+- **跟着上游走**：不自建 ISO；Arch 月度新 ISO 来了，重跑一条命令换菜单即可。
 
 ## 怎么用
 
-从一张 U 盘到装完开机，四步。
+一张 U 盘、一个成品包、四步装完。下面以成品包为范例。
 
-![qorch 怎么用：01 做一张 Ventoy 盘 → 02 启动进向导 → 03 跟着向导做 → 04 装完重启之后](docs/images/usage-flow.svg)
+![qorch 怎么用：01 做一个成品包 → 02 启动进向导 → 03 跟着向导做 → 04 装完重启之后](docs/images/usage-flow.svg)
 
-### 1. 做一张 Ventoy 盘
+### 1. 做一张 Ventoy 盘，把成品包解压进去
 
-1. 用 [Ventoy](https://www.ventoy.net/) 把 U 盘做成 Ventoy 盘。数据盘留 ≥ 2 GiB：官方 ISO 约 1.3 GiB，payload 约 2 MB。
-2. 下载官方 Arch live ISO（`archlinux-YYYY.MM.DD-x86_64.iso`），放到数据盘根目录。只支持官方 live ISO，不自建 ISO。
-3. 在本仓库生成 payload 和启动菜单：
+1. 用 [Ventoy](https://www.ventoy.net/) 把 U 盘做成 Ventoy 盘（官方工具，一遍装好）。数据盘留 ≥ 2 GiB。
+2. 在仓库里一条命令打出成品包（官方 live ISO 一起打进包里）：
 
    ```sh
-   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso
+   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso --bundle --with-iso
+   # → dist/qorch-ventoy-<版本>-with-iso.tar.gz（约 1.3 GiB）
    ```
 
-   产出两样，按位置放到数据盘：
+3. 解压到 Ventoy 数据盘根目录，完事，没有别的配置：
 
-   | 本地产物 | 放到数据盘 |
-   | --- | --- |
-   | `payload/ventoy/QORCH/`（整个目录） | 根目录 `QORCH/` |
-   | `payload/ventoy/ventoy_grub.cfg` | `/ventoy/ventoy_grub.cfg` |
+   ```sh
+   tar -xzf dist/qorch-ventoy-*-with-iso.tar.gz -C /run/media/arch/<Ventoy 数据盘>
+   ```
 
-   数据盘如果是 FAT32 镜像，加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。
+   解压后数据盘根目录：
 
-   想少摆一次文件：`./scripts/make-ventoy-payload.sh --iso <ISO> --bundle` 在 `dist/` 生成 `qorch-ventoy-<版本>.tar.gz`（已含 `QORCH/` 与 `ventoy/ventoy_grub.cfg`），解压到 Ventoy 数据盘根目录即可（`tar -xzf qorch-ventoy-*.tar.gz -C <数据盘挂载点>`）；再加 `--with-iso` 会把官方 ISO 也放进包根，一个包全带走（体积多约 1.3 GiB）。
+   ```
+   <数据盘>/
+   ├── archlinux-YYYY.MM.DD-x86_64.iso   # 官方 live ISO
+   ├── QORCH/                            # 向导、探针、lvgl 界面、boot.sh
+   └── ventoy/ventoy_grub.cfg            # 已按这个 ISO 文件名填好的启动菜单
+   ```
 
-### 2. 启动进向导
+只想带 payload（官方 ISO 自己下、自己放根目录）：改用 `--bundle`（约 0.6 MB），解压后把 ISO 放进数据盘根目录，效果一样；不想用包也行，手工摆放见下文「不用成品包：手动摆放」。
+
+### 2. 启动，按 F6
 
 - 目标机从 U 盘启动进 Ventoy 菜单，按 **F6** 选 `qorch — CLI 装 Arch（官方 Live + CLI 外挂）`。
-- 官方 live 内核起来后自动跑盘上的 `QORCH/boot.sh`，几秒后 lvgl 界面出现在 tty9（就是屏幕默认那块）。tty1 收日志，tty2（Ctrl+Alt+F2）是 root shell 兜底。
+- 官方 live 内核起来后自动跑盘上的 `QORCH/boot.sh`，几秒后 lvgl 中文界面直接出现在屏幕上（tty9；tty1 收日志，tty2（Ctrl+Alt+F2）是 root shell 兜底）。
 - 需要联网：向导第一步判活并选镜像源。默认源在 `payload/ventoy/mirror.conf`；临时换源不用改文件，启动项加内核参数 `qorch.mirror=https://…/archlinux` 即可。
 
-### 3. 跟着向导做（你只需要动手五件事）
+### 3. 跟着向导点几下（你只需要动手五件事）
 
-1. **手机扫码**登录 `qoderclicn`：device-flow 二维码画在屏幕上，扫完按屏幕提示确认。
+1. **手机扫码**登录 `qoderclicn`：二维码画在屏幕上，扫完按屏幕提示确认。
 2. **选一块盘**：整块盘会被擦除（`wipe=true`），容量至少 20 GiB，先备份。
 3. **选桌面**：KDE / GNOME / Xfce4 / 保持命令行。
 4. **核对确认页**：中文方案摘要（磁盘与容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别），核对无误按 1 才继续。
 5. **设账号密码**：只进内存和 600 权限的 `creds.json`，不进配置文件、不进日志。
 
-其余步骤（探针、起草配置、`archinstall --dry-run`、写盘、收尾）自动跑；写盘前四道闸（见下文「碰盘之前的四道闸」）任一不过就停。
+其余步骤（探针、起草配置、`archinstall --dry-run`、写盘、收尾）全自动；写盘前四道闸（见下文「碰盘之前的四道闸」）任一不过就停。
 
-### 4. 装完重启之后
+### 4. 拔盘重启，进新系统
 
 - 完成页会整屏提醒：**拔掉 U 盘再重启**。重启后进硬盘里的新系统。
-- 选了桌面（KDE / GNOME / Xfce4）的机器直接进中文桌面（SDDM / GDM / LightDM + fcitx5 拼音，KRunner / 文本编辑器实测 `nihao` → 你好）；选「保持命令行」的机器首启自动出二维码，手机扫一下完成登录（见「目标系统首启登录」）。
-- 新系统里已经放好：`qoderclicn`（免再次下载、免二次扫码，复用 live 的登录态）、`qodercn` / `qorch-cli` 别名、桌面入口、`qodercn-web`（需要网页/手机端远程时手动启动，不自动常驻，配对 `https://qoder.cn/agents`）；`qodercn` 界面默认简体中文。
+- 桌面路径直接进中文桌面（SDDM / GDM / LightDM + fcitx5 拼音，KRunner / 文本编辑器实测 `nihao` → 你好）；「保持命令行」首启自动出二维码，手机扫一下完成登录（见「目标系统首启登录」）。
+- 新系统已带好：`qoderclicn`（免再次下载、免二次扫码，复用 live 的登录态）、`qodercn` / `qorch-cli` 别名、桌面入口、`qodercn-web`（需要网页/手机端远程时手动启动，不自动常驻，配对 `https://qoder.cn/agents`）；`qodercn` 界面默认简体中文。
 - 同一张 Ventoy 盘可以接着装下一台：校验过的安装包缓存在数据盘 `QORCH/cache`（live 里是 `/run/ventoy/QORCH/cache`，盘可写且剩余 ≥ 100 MiB 才启用），重复装不再下一遍。
 - ⬜ 真机 Ventoy 冷启动与真机首启扫码还没验过，QEMU 等价路径已验（见状态节）。想换桌面或重装：同一张盘再走一遍向导，整盘重装。
 
@@ -96,6 +82,32 @@ Arch 官方 live ISO 每月出新版，qorch 不自建 ISO，所以只需要把�
 4. 偷懒做法：只改 `/ventoy/ventoy_grub.cfg` 里的 `set iso_path="/archlinux-新文件名"` 这一行也行；推荐走脚本，有 `tests/test_grub_cfg.sh` 兜底。
 
 不用改 UUID：开机时 GRUB 用 `search` + `probe` 现场取 ISO 所在分区的 fs-uuid，再传 `img_dev` / `img_loop`，内核与 initramfs 都来自官方 ISO 自己。目前菜单只挂一个 ISO；想同时保留多个版本需要在 `ventoy_grub.cfg` 里另加 menuentry。
+
+### 不用成品包：手动摆放
+
+1. 用 Ventoy 把 U 盘做成 Ventoy 盘，官方 Arch live ISO 放到数据盘根目录（只支持官方 live ISO）。
+2. 生成并摆放：
+
+   ```sh
+   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso
+   ```
+
+   | 本地产物 | 放到数据盘 |
+   | --- | --- |
+   | `payload/ventoy/QORCH/`（整个目录） | 根目录 `QORCH/` |
+   | `payload/ventoy/ventoy_grub.cfg` | `/ventoy/ventoy_grub.cfg` |
+
+3. 数据盘是 FAT32 镜像：加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。
+
+## 三十秒
+
+| 问题 | 回答 |
+| --- | --- |
+| 它是什么 | 官方 Arch live + Ventoy 外挂，U 盘上跑向导，装完是一台能开机的 Arch |
+| 谁在干活 | 模型写 `archinstall` 配置；脚本补机械字段、跑校验；`archinstall` 自己装；最后一个键由你按 |
+| 现在能装吗 | 能。Xfce4 于 2026-12-23 走完 QEMU live 完整安装 + `qoderclicn` bundle + `seal` 复核 + 目标盘冷启动进中文桌面；KDE / GNOME 于 2026-12-24 用独立桌面台架跑通（真实装包、真实 `configure_desktop_im`、目标盘不带介质冷启动进中文桌面；GNOME `gnome-text-editor` 与 KDE KRunner 均实测 `nihao` → 你好）。真机 Ventoy 冷启动、新 payload 目标机中文界面实机验证、KDE/GNOME 的 qorch live 向导/扫码全链路仍 ⬜（见状态节） |
+| 现在装不了什么 | 「保持命令行」尚未完整安装复验；KDE / GNOME 只验到桌面台架，未在 qorch 当前分支重走 live 向导 + 扫码 + archinstall；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
+| 它不做什么 | 不做自有 ISO、不预置 rootfs、不碰你的密码、不提供"跳过校验"开关 |
 
 ## 它是怎么跑的
 
@@ -209,6 +221,17 @@ archinstall --config archinstall.json --creds creds.json
 2. **`archinstall --dry-run`**：它说这份配置不认，就停。认不出来的配置写下去，就是一块装到一半、开不了机的盘。
 3. **你**：确认页给 6 行以内自然语言摘要（用哪块磁盘及容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别），核对后按 1 才继续。
 4. **不猜**：模型拿不到密码，也决定不了目标盘 —— 盘是你在"选盘"那一步选的。
+
+> **这一页的读法。** 本页由 qorch 项目整理，事实以仓库里的日志、`docs/` 下的记录和证据目录为准，最后更新 2026-12-24（KDE / GNOME QEMU 桌面台架：真实装包 + 真实 `configure_desktop_im` + 目标盘冷启动、GNOME 实测中文打字；Xfce4 live 完整安装 + qoderclicn 复用与默认中文）。
+> 全页只用三种记号，看到就知道深浅：
+>
+> | 记号 | 意思 |
+> | --- | --- |
+> | ✅ | 验过，能指到日志、文件或截图的哪一行 |
+> | ⬜ | 没验过，或者动手了没验通。**不写成"已完成"** |
+> | ⚠️ | 验过，但有边界；边界写在同一行里，不另外藏 |
+>
+> 拿不出出处的一律 ⬜。这是本页唯一的硬规矩。
 
 ## 状态（2026-12-24）
 

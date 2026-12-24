@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="416" viewBox="0 0 1280 416" role="img" aria-labelledby="qr-title qr-desc">
   <title id="qr-title">qorch 怎么用：四步</title>
-  <desc id="qr-desc">01 做一张 Ventoy 盘；02 启动进向导；03 跟着向导做；04 装完重启之后。</desc>
+  <desc id="qr-desc">01 做一个成品包；02 启动进向导；03 跟着向导做；04 装完重启之后。</desc>
 
   <rect width="1280" height="416" fill="#FFFFFF"/>
 
@@ -19,12 +19,12 @@
   <!-- 01 做一张 Ventoy 盘 -->
   <g font-family="'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'PingFang SC', sans-serif" fill="#5A5A5C" font-size="13">
     <text x="56" y="124" font-family="Inter, sans-serif" font-size="13" font-weight="600" letter-spacing="2.6" fill="#A82C22">01</text>
-    <text x="56" y="160" font-size="21" font-weight="700" fill="#2B2B2C">做一张 Ventoy 盘</text>
-    <text x="56" y="200">官方 Arch live ISO 放盘根目录</text>
-    <text x="56" y="229" font-family="'DejaVu Sans Mono', ui-monospace, monospace" font-size="12" fill="#2B2B2C">make-ventoy-payload.sh --iso</text>
-    <text x="56" y="258">QORCH/ 整个目录 → 盘根目录</text>
-    <text x="56" y="287">ventoy_grub.cfg 放 /ventoy/</text>
-    <text x="56" y="316">换月度 ISO：重跑脚本即可</text>
+    <text x="56" y="160" font-size="21" font-weight="700" fill="#2B2B2C">做一个成品包</text>
+    <text x="56" y="200">一条命令打出成品包（含 ISO）</text>
+    <text x="56" y="229" font-family="'DejaVu Sans Mono', ui-monospace, monospace" font-size="12" fill="#2B2B2C">make-ventoy-payload.sh</text>
+    <text x="56" y="258" font-family="'DejaVu Sans Mono', ui-monospace, monospace" font-size="12" fill="#2B2B2C">--iso &lt;ISO&gt; --bundle --with-iso</text>
+    <text x="56" y="287">解压到 Ventoy 数据盘根目录</text>
+    <text x="56" y="316">换月度 ISO：重跑一遍即可</text>
   </g>
 
   <!-- 02 启动进向导 -->
