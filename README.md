@@ -30,6 +30,55 @@
 | 现在装不了什么 | 「保持命令行」尚未完整安装复验；KDE / GNOME 只验到桌面台架，未在 qorch 当前分支重走 live 向导 + 扫码 + archinstall；`gfx_driver` 只验到字段级，实机拉包未验；`qodercn remote-control` 实际配对与远程执行未验 |
 | 它不做什么 | 不做自有 ISO、不预置 rootfs、不碰你的密码、不提供"跳过校验"开关 |
 
+## 怎么用
+
+从一张 U 盘到装完开机，四步。
+
+![qorch 怎么用：01 做一张 Ventoy 盘 → 02 启动进向导 → 03 跟着向导做 → 04 装完重启之后](docs/images/usage-flow.svg)
+
+### 1. 做一张 Ventoy 盘
+
+1. 用 [Ventoy](https://www.ventoy.net/) 把 U 盘做成 Ventoy 盘。数据盘留 ≥ 2 GiB：官方 ISO 约 1.3 GiB，payload 约 2 MB。
+2. 下载官方 Arch live ISO（`archlinux-YYYY.MM.DD-x86_64.iso`），放到数据盘根目录。只支持官方 live ISO，不自建 ISO。
+3. 在本仓库生成 payload 和启动菜单：
+
+   ```sh
+   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso
+   ```
+
+   产出两样，按位置放到数据盘：
+
+   | 本地产物 | 放到数据盘 |
+   | --- | --- |
+   | `payload/ventoy/QORCH/`（整个目录） | 根目录 `QORCH/` |
+   | `payload/ventoy/ventoy_grub.cfg` | `/ventoy/ventoy_grub.cfg` |
+
+   数据盘如果是 FAT32 镜像，加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。换新月度 ISO 时：新 ISO 放根目录，用新 ISO 重跑上面这条命令替换菜单即可，不用手改文件名或 UUID。
+
+### 2. 启动进向导
+
+- 目标机从 U 盘启动进 Ventoy 菜单，按 **F6** 选 `qorch — CLI 装 Arch（官方 Live + CLI 外挂）`。
+- 官方 live 内核起来后自动跑盘上的 `QORCH/boot.sh`，几秒后 lvgl 界面出现在 tty9（就是屏幕默认那块）。tty1 收日志，tty2（Ctrl+Alt+F2）是 root shell 兜底。
+- 需要联网：向导第一步判活并选镜像源。默认源在 `payload/ventoy/mirror.conf`；临时换源不用改文件，启动项加内核参数 `qorch.mirror=https://…/archlinux` 即可。
+
+### 3. 跟着向导做（你只需要动手五件事）
+
+1. **手机扫码**登录 `qoderclicn`：device-flow 二维码画在屏幕上，扫完按屏幕提示确认。
+2. **选一块盘**：整块盘会被擦除（`wipe=true`），容量至少 20 GiB，先备份。
+3. **选桌面**：KDE / GNOME / Xfce4 / 保持命令行。
+4. **核对确认页**：中文方案摘要（磁盘与容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别），核对无误按 1 才继续。
+5. **设账号密码**：只进内存和 600 权限的 `creds.json`，不进配置文件、不进日志。
+
+其余步骤（探针、起草配置、`archinstall --dry-run`、写盘、收尾）自动跑；写盘前四道闸（见下文「碰盘之前的四道闸」）任一不过就停。
+
+### 4. 装完重启之后
+
+- 完成页会整屏提醒：**拔掉 U 盘再重启**。重启后进硬盘里的新系统。
+- 选了桌面（KDE / GNOME / Xfce4）的机器直接进中文桌面（SDDM / GDM / LightDM + fcitx5 拼音，KRunner / 文本编辑器实测 `nihao` → 你好）；选「保持命令行」的机器首启自动出二维码，手机扫一下完成登录（见「目标系统首启登录」）。
+- 新系统里已经放好：`qoderclicn`（免再次下载、免二次扫码，复用 live 的登录态）、`qodercn` / `qorch-cli` 别名、桌面入口、`qodercn-web`（需要网页/手机端远程时手动启动，不自动常驻，配对 `https://qoder.cn/agents`）；`qodercn` 界面默认简体中文。
+- 同一张 Ventoy 盘可以接着装下一台：校验过的安装包缓存在数据盘 `QORCH/cache`（live 里是 `/run/ventoy/QORCH/cache`，盘可写且剩余 ≥ 100 MiB 才启用），重复装不再下一遍。
+- ⬜ 真机 Ventoy 冷启动与真机首启扫码还没验过，QEMU 等价路径已验（见状态节）。想换桌面或重装：同一张盘再走一遍向导，整盘重装。
+
 ## 它是怎么跑的
 
 向导的阶段顺序就是下面这个；想核对，直接看 `profile/airootfs/usr/local/bin/qorch-wizard` 的 `main()`。
@@ -59,10 +108,6 @@ Ventoy 菜单（F6）
 ```
 
 整机用三个 VT：**tty9 是界面**（独占一块空 VT，没人跟它抢重绘），tty1 收日志，tty2 是 root shell（Ctrl+Alt+F2）。底栏那行是遥测，心跳停了就是卡住了。
-
-### 你需要动手的只有五件事
-
-手机扫码登录、选一块盘、选一种桌面、核对确认页上的中文方案摘要（用哪块磁盘及容量、启动/系统分区、桌面/登录/输入法/语言、电脑名/时区/账号、软件包数量与类别）后按确认、设账号密码。装完记得拔 U 盘再重启 —— 不拔会又进安装器，这一点完成页会用整屏提醒你。安装时用的 `qoderclicn` 二进制与登录配置会一起带进新系统，并放好 `qodercn` / `qodercn-web` 与桌面入口（全新安装后 CLI 免二次下载与免扫码复用已验证，`qodercn` 界面默认简体中文）。
 
 ## 谁负责什么
 
@@ -113,6 +158,10 @@ make -C ui LVGL_DIR=~/lvgl OUT=/tmp/qorch-ui      # built /tmp/qorch-ui (1102104
   `qodercn-web` 手动启动 `qoderclicn remote-control` 供 `https://qoder.cn/agents` 配对使用，
   **不自动常驻**，也不额外安装浏览器包。`qodercn` 的 `~/.qoder-cn/settings.json` 默认写入
   `ui.language=zh-CN`（1.2.4 未设置时强制英文，不看 `LANG`），用户显式改过的语言不覆盖。
+- **ISO 文件名不写死**：`payload/ventoy/ventoy_grub.cfg` 由 `make-ventoy-payload.sh --iso <官方 Arch live ISO>`
+  从模板 `ventoy_grub.cfg.in` 按实际 ISO 文件名生成（不入库），放到 Ventoy 数据盘 `/ventoy/ventoy_grub.cfg`。
+  启动参数与 ISO 自带 `boot/grub/loopback.cfg` 同款：开机时 GRUB `search` + `probe` 现场取 ISO 所在分区的
+  fs-uuid，传 `img_dev=UUID=… img_loop=<ISO>`，不再写 `archisosearchuuid`。换月度 ISO 只需用新 ISO 重跑一遍脚本。
 - **界面上屏是正向白名单**（`payload/ventoy/ui-filter.sh`）：只放行我方带时间戳的行、`!!` 错误行、
   几个已知状态句，其余一律不上屏，再叠一层凭据/URL/token 字样硬拒。
 - 逐条处置见 [`docs/review-decisions.md`](docs/review-decisions.md)；未闭环项在那份文档末尾照实列着。
@@ -303,7 +352,7 @@ qorch/
 │   └── validate.py      写盘前的安全门禁（设备/容量/挂载/分区/包名）
 ├── profile/             archiso profile（形态 C，非主路径；构建时由 provider 同步）
 ├── payload/ventoy/      U 盘根内容
-│   ├── ventoy_grub.cfg  Ventoy 菜单项
+│   ├── ventoy_grub.cfg.in  Ventoy 菜单模板（按实际 ISO 生成为 ventoy_grub.cfg，不入库）
 │   ├── boot.sh          systemd.run 入口
 │   ├── qorch-wizard     向导（脚本真源在 profile/airootfs/usr/local/bin/）
 │   ├── ui.sh            终端 UI 组件
@@ -318,7 +367,7 @@ qorch/
 ├── scripts/
 │   ├── build.sh             mkarchiso 构建（形态 C）
 │   ├── bundle-qorch.sh      已作废（qorch 不内置 CLI，调用即报错说明原因）
-│   └── make-ventoy-payload.sh  组装 U 盘 payload，可选写进 FAT 镜像
+│   └── make-ventoy-payload.sh  组装 U 盘 payload；--iso 按实际 ISO 生成 ventoy_grub.cfg，可选写进 FAT 镜像
 ├── tests/               validate 单测 + zh-verify 只读断言
 └── docs/                审计、流程、踩坑、验收清单、视觉规范
 ```
