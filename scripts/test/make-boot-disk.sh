@@ -7,13 +7,15 @@ set -euo pipefail
 ROOT=${ROOT:-/home/arch/qorch}
 DIR=${DIR:-/home/arch/qorch-work/vm}
 IMG=${IMG:-$DIR/qorch-ventoy.img}
-ISO=${ISO:-/home/arch/qorch-work/iso/archlinux-2026.12.01-x86_64.iso}
+ISO_DIR=${ISO_DIR:-/home/arch/qorch-work/iso}
+ISO=${ISO:-$(ls -1 "$ISO_DIR"/archlinux-*-x86_64.iso 2>/dev/null | tail -1)}
+[ -f "$ISO" ] || { echo "找不到 ISO（$ISO_DIR）" >&2; exit 1; }
 CFG=${CFG:-$DIR/grub-qorch.cfg}
 SIZE=${SIZE:-1700M}
 
-bash "$ROOT/scripts/make-ventoy-payload.sh" >/dev/null
+bash "$ROOT/scripts/make-ventoy-payload.sh" --iso "$ISO" >/dev/null
 grub-mkstandalone -O x86_64-efi -o "$DIR/BOOTX64.EFI" \
-  --modules="normal linux loopback fat part_gpt part_msdos search search_label minicmd sleep all_video gfxterm efi_gop" \
+  --modules="normal linux loopback fat part_gpt part_msdos search search_label probe minicmd sleep all_video gfxterm efi_gop" \
   "boot/grub/grub.cfg=$CFG" >/dev/null
 
 rm -f "$IMG"

@@ -13,7 +13,8 @@ set -euo pipefail
 
 ROOT=${ROOT:-/home/arch/qorch}
 WORK=${WORK:-/home/arch/qorch-work/vm}
-ISO=${ISO:-/home/arch/qorch-work/iso/archlinux-2026.12.01-x86_64.iso}
+ISO_DIR=${ISO_DIR:-/home/arch/qorch-work/iso}
+ISO=${ISO:-$(ls -1 "$ISO_DIR"/archlinux-*-x86_64.iso 2>/dev/null | tail -1)}
 FONT=${FONT:-/home/arch/qorch-work/fonts/wqy-microhei.ttc}
 DATA="$WORK/qorch-data.img"
 DATA_SIZE=${DATA_SIZE:-512M}
@@ -34,7 +35,7 @@ if [ ! -f "$K" ] || [ ! -f "$I" ]; then
 fi
 
 # 2. 组装 payload + 5MB 字体
-bash "$ROOT/scripts/make-ventoy-payload.sh" >/dev/null
+bash "$ROOT/scripts/make-ventoy-payload.sh" --iso "$ISO" >/dev/null
 
 # 3. FAT 数据盘（LABEL=Ventoy）。默认 512M：留足 ~100 MiB 让 qoderclicn 缓存路径生效。
 #    KEEP_DATA=1 复用旧盘（保留 QORCH/cache 里的已校验 tarball，验证免下载复用）。

@@ -1,0 +1,23 @@
+# qorch for Ventoy — 生成物，勿手改；模板是 ventoy_grub.cfg.in。
+# 由 scripts/make-ventoy-payload.sh --iso <官方 Arch live ISO> 生成。
+# 放到 Ventoy 数据盘 /ventoy/ventoy_grub.cfg，Ventoy 菜单按 F6 加载本项；
+# 官方 Arch live ISO 放在数据盘根目录。
+# 内核参数与 ISO 自带的 boot/grub/loopback.cfg 同款：开机时由 GRUB 找到 ISO
+# 所在分区并 probe 它的 fs-uuid，再传 img_dev/img_loop 给 archiso initramfs；
+# 不写 archisosearchuuid，所以换月度 ISO 只需用新 ISO 重新生成。
+# 没有自建 ISO：rootfs 用官方 releng，CLI 与安装器全部从 Ventoy 盘外挂注入。
+menuentry "qorch — CLI 装 Arch（官方 Live + CLI 外挂）" --class arch {
+    set iso_path="/@ISO_NAME@"
+    search --no-floppy --set=root --file "${iso_path}"
+    probe --set qorch_iso_dev_uuid --fs-uuid "${root}"
+    loopback loop "${iso_path}"
+    linux (loop)/arch/boot/x86_64/vmlinuz-linux \
+        archisobasedir=arch \
+        img_dev=UUID=${qorch_iso_dev_uuid} img_loop="${iso_path}" \
+        cow_spacesize=3G \
+        systemd.mount-extra=LABEL=Ventoy:/run/ventoy:vfat \
+        systemd.run=/run/ventoy/QORCH/boot.sh \
+        systemd.run_success_action=none systemd.run_failure_action=none \
+        systemd.mask=systemd-time-wait-sync.service
+    initrd (loop)/arch/boot/x86_64/initramfs-linux.img
+}

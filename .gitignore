@@ -15,6 +15,8 @@ runtime/
 
 # Ventoy payload 是 scripts/make-ventoy-payload.sh 的生成物，不入库
 payload/ventoy/QORCH/
+# ventoy_grub.cfg 由模板 ventoy_grub.cfg.in 按实际 ISO 生成，不入库
+payload/ventoy/ventoy_grub.cfg
 # 早期生成目录（旧名），误入库过，已摘除；留在盘上也不入库
 payload/ventoy/DOUBAO*/
 

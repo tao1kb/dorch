@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# 生成 Ventoy 外挂 payload（U 盘根下的 QORCH/），可选直接写进 FAT 镜像。
+# 生成 Ventoy 外挂 payload（U 盘根下的 QORCH/），可选按实际 ISO 生成
+# ventoy_grub.cfg，以及直接写进 FAT 镜像。
 #
-#   ./scripts/make-ventoy-payload.sh                    # 只生成 payload/ventoy/
-#   ./scripts/make-ventoy-payload.sh --img /path/x.img  # 再写进 FAT32 镜像（mtools，无需 root）
+#   ./scripts/make-ventoy-payload.sh                               # 只生成 payload/ventoy/QORCH/
+#   ./scripts/make-ventoy-payload.sh --iso /path/archlinux-*.iso   # 同时生成 payload/ventoy/ventoy_grub.cfg
+#   ./scripts/make-ventoy-payload.sh --iso … --img /path/x.img     # 再写进 FAT32 镜像（mtools，无需 root）
+#
+# ventoy_grub.cfg 由 payload/ventoy/ventoy_grub.cfg.in 模板按实际 ISO 文件名生成，
+# 不进仓库（.gitignore）；换月度 ISO 时用新 ISO 重跑本脚本即可，不再手改文件名或 UUID。
 #
 # payload 内容：
 #   QORCH/boot.sh         systemd.run 入口
@@ -20,14 +25,30 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DST="$ROOT/payload/ventoy/QORCH"
+TEMPLATE="$ROOT/payload/ventoy/ventoy_grub.cfg.in"
+GRUB_CFG="$ROOT/payload/ventoy/ventoy_grub.cfg"
 IMG=""
+ISO=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --img) IMG="$2"; shift 2 ;;
+    --img) [ $# -ge 2 ] || { echo "--img 需要一个镜像路径" >&2; exit 2; }; IMG="$2"; shift 2 ;;
+    --iso) [ $# -ge 2 ] || { echo "--iso 需要一个 ISO 路径" >&2; exit 2; }; ISO="$2"; shift 2 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "$ISO" ]; then
+  [ -f "$ISO" ] || { echo "找不到 ISO：$ISO" >&2; exit 1; }
+  [ -f "$TEMPLATE" ] || { echo "缺模板：$TEMPLATE" >&2; exit 1; }
+  ISO_NAME="$(basename "$ISO")"
+  cfg_content="$(cat "$TEMPLATE")"
+  cfg_content="${cfg_content//@ISO_NAME@/$ISO_NAME}"
+  printf '%s\n' "$cfg_content" > "$GRUB_CFG"
+  echo "== 生成 $GRUB_CFG（ISO: $ISO_NAME）=="
+else
+  echo "提示：未指定 --iso，跳过生成 ventoy_grub.cfg（模板：$TEMPLATE）"
+fi
 
 echo "== 组装 $DST =="
 rm -rf "$DST"/provider "$DST"/schema "$DST"/app "$DST"/tty "$DST"/qorch-wizard
@@ -93,6 +114,13 @@ if [ -n "$IMG" ]; then
         "$DST"/qorch-ui.service "$DST"/qorch-ui-watch \
         "$DST"/qorch-ui-live.service ::/QORCH/
   mcopy -o -i "$IMG" "$DST"/provider/*.sh "$DST"/provider/*.py ::/QORCH/provider/
+  if [ -n "$ISO" ]; then
+    mmd -i "$IMG" ::/ventoy 2>/dev/null || true
+    mcopy -o -i "$IMG" "$GRUB_CFG" ::/ventoy/ventoy_grub.cfg
+    echo "   ::/ventoy/ventoy_grub.cfg 已写入（ISO: $ISO_NAME）"
+  else
+    echo "   提示：未指定 --iso，未往镜像写 /ventoy/ventoy_grub.cfg"
+  fi
   echo "== 盘内现在 =="
   mdir -i "$IMG" ::/QORCH
 fi
