@@ -53,7 +53,7 @@
    | `payload/ventoy/QORCH/`（整个目录） | 根目录 `QORCH/` |
    | `payload/ventoy/ventoy_grub.cfg` | `/ventoy/ventoy_grub.cfg` |
 
-   数据盘如果是 FAT32 镜像，加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。换新月度 ISO 时：新 ISO 放根目录，用新 ISO 重跑上面这条命令替换菜单即可，不用手改文件名或 UUID。
+   数据盘如果是 FAT32 镜像，加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。
 
    想少摆一次文件：`./scripts/make-ventoy-payload.sh --iso <ISO> --bundle` 在 `dist/` 生成 `qorch-ventoy-<版本>.tar.gz`（已含 `QORCH/` 与 `ventoy/ventoy_grub.cfg`），解压到 Ventoy 数据盘根目录即可（`tar -xzf qorch-ventoy-*.tar.gz -C <数据盘挂载点>`）；再加 `--with-iso` 会把官方 ISO 也放进包根，一个包全带走（体积多约 1.3 GiB）。
 
@@ -80,6 +80,22 @@
 - 新系统里已经放好：`qoderclicn`（免再次下载、免二次扫码，复用 live 的登录态）、`qodercn` / `qorch-cli` 别名、桌面入口、`qodercn-web`（需要网页/手机端远程时手动启动，不自动常驻，配对 `https://qoder.cn/agents`）；`qodercn` 界面默认简体中文。
 - 同一张 Ventoy 盘可以接着装下一台：校验过的安装包缓存在数据盘 `QORCH/cache`（live 里是 `/run/ventoy/QORCH/cache`，盘可写且剩余 ≥ 100 MiB 才启用），重复装不再下一遍。
 - ⬜ 真机 Ventoy 冷启动与真机首启扫码还没验过，QEMU 等价路径已验（见状态节）。想换桌面或重装：同一张盘再走一遍向导，整盘重装。
+
+### 换新的官方 ISO（月度更新）
+
+Arch 官方 live ISO 每月出新版，qorch 不自建 ISO，所以只需要把菜单指向新文件：
+
+1. 下载新 ISO（`archlinux-YYYY.MM.DD-x86_64.iso`）放到数据盘根目录。旧 ISO 先留着，新版本启动验过再删。
+2. 用新 ISO 重跑脚本，重新生成菜单：
+
+   ```sh
+   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-新版本-x86_64.iso
+   ```
+
+3. 把 `payload/ventoy/ventoy_grub.cfg` 拷到数据盘 `/ventoy/ventoy_grub.cfg` 覆盖旧的（或 `--bundle` / `--bundle --with-iso` 重新打整包解压）。`QORCH/` 不用动，它与 ISO 版本无关。
+4. 偷懒做法：只改 `/ventoy/ventoy_grub.cfg` 里的 `set iso_path="/archlinux-新文件名"` 这一行也行；推荐走脚本，有 `tests/test_grub_cfg.sh` 兜底。
+
+不用改 UUID：开机时 GRUB 用 `search` + `probe` 现场取 ISO 所在分区的 fs-uuid，再传 `img_dev` / `img_loop`，内核与 initramfs 都来自官方 ISO 自己。目前菜单只挂一个 ISO；想同时保留多个版本需要在 `ventoy_grub.cfg` 里另加 menuentry。
 
 ## 它是怎么跑的
 
