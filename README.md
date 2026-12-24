@@ -10,6 +10,8 @@ qorch 不自建 ISO、不预置 rootfs：官方 Arch live 原样启动，向导�
 - **装完就能用**：中文桌面（KDE / GNOME / Xfce4）+ fcitx5 拼音 + `qoderclicn` 登录态一起就位，免二次下载、免二次扫码。
 - **跟着上游走**：不自建 ISO；Arch 月度新 ISO 来了，重跑一条命令换菜单即可。
 
+**直接下载成品包**：[Releases 最新版](https://github.com/tao1kb/dorch/releases/latest) → `qorch-ventoy-<版本>-with-iso.tar.gz`（约 1.3 GiB，官方 live ISO 已打在内；不想带 ISO 就下 `qorch-ventoy-<版本>.tar.gz`，约 0.6 MB）。
+
 ## 怎么用
 
 一张 U 盘、一个成品包、四步装完。下面以成品包为范例。
@@ -19,12 +21,14 @@ qorch 不自建 ISO、不预置 rootfs：官方 Arch live 原样启动，向导�
 ### 1. 做一张 Ventoy 盘，把成品包解压进去
 
 1. 用 [Ventoy](https://www.ventoy.net/) 把 U 盘做成 Ventoy 盘（官方工具，一遍装好）。数据盘留 ≥ 2 GiB。
-2. 在仓库里一条命令打出成品包（官方 live ISO 一起打进包里）：
+2. 拿到成品包，两种方式任选：
+   - **直接下载（推荐）**：去 [Releases](https://github.com/tao1kb/dorch/releases/latest) 下载 `qorch-ventoy-<版本>-with-iso.tar.gz`（约 1.3 GiB，官方 live ISO 一起打在里面）。
+   - **本地自己打**：官方 ISO 已在手时，在仓库里一条命令：
 
-   ```sh
-   ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso --bundle --with-iso
-   # → dist/qorch-ventoy-<版本>-with-iso.tar.gz（约 1.3 GiB）
-   ```
+     ```sh
+     ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso --bundle --with-iso
+     # → dist/qorch-ventoy-<版本>-with-iso.tar.gz（约 1.3 GiB）
+     ```
 
 3. 解压到 Ventoy 数据盘根目录，完事，没有别的配置：
 

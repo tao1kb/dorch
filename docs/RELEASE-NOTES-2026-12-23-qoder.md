@@ -74,6 +74,10 @@ Xfce4 桌面、`lightdm`、`fcitx5` 中文输入法完整安装，装完只接�
 
 ## 怎么拿
 
+**直接下载成品包**：打开 [Releases](https://github.com/tao1kb/dorch/releases/latest)，下载 `qorch-ventoy-<版本>-with-iso.tar.gz`（约 1.3 GiB，官方 live ISO 已打在内）或 `qorch-ventoy-<版本>.tar.gz`（约 0.6 MB，只含 payload），解压到 Ventoy 数据盘根目录即可。
+
+也可以自己打（或换月度 ISO 时重打）：
+
 ```sh
 git clone https://github.com/tao1kb/dorch.git
 cd dorch
