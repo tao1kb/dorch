@@ -81,9 +81,12 @@ git switch qoder
 
 # 生成 Ventoy 外挂目录 payload/ventoy/QORCH/ + 按实际 ISO 填好的 payload/ventoy/ventoy_grub.cfg
 ./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso
+
+# 或打成一键包 dist/qorch-ventoy-<版本>.tar.gz，解压到 Ventoy 数据盘根目录即可（加 --with-iso 连 ISO 一起带）
+./scripts/make-ventoy-payload.sh --iso /path/to/archlinux-*-x86_64.iso --bundle
 ```
 
-把生成的 `QORCH/` 目录和官方 Arch live ISO 放到 Ventoy 数据盘根目录，把生成的 `payload/ventoy/ventoy_grub.cfg` 放到 Ventoy 数据盘 `/ventoy/ventoy_grub.cfg`，启动时按 F6 选 qorch。换新月度 ISO 时用新 ISO 重跑上面这条脚本即可：菜单由模板 `ventoy_grub.cfg.in` 生成，启动参数走 `search` + `probe` + `img_dev`/`img_loop`（与 ISO 自带 `boot/grub/loopback.cfg` 同款），不再写死 ISO 文件名或 `archisosearchuuid`。一步步的操作见仓库根目录 `README.md` 的「怎么用」；状态与证据索引见 `README.md`、`docs/ENGINES.md` 与 `docs/QORCH-FORK.md`。
+把生成的 `QORCH/` 目录和官方 Arch live ISO 放到 Ventoy 数据盘根目录，把生成的 `payload/ventoy/ventoy_grub.cfg` 放到 Ventoy 数据盘 `/ventoy/ventoy_grub.cfg`（用 `--bundle` 时整个包解压到数据盘根目录即可，不用手工摆）；启动时按 F6 选 qorch。换新月度 ISO 时用新 ISO 重跑上面这条脚本即可：菜单由模板 `ventoy_grub.cfg.in` 生成，启动参数走 `search` + `probe` + `img_dev`/`img_loop`（与 ISO 自带 `boot/grub/loopback.cfg` 同款），不再写死 ISO 文件名或 `archisosearchuuid`。一步步的操作见仓库根目录 `README.md` 的「怎么用」；状态与证据索引见 `README.md`、`docs/ENGINES.md` 与 `docs/QORCH-FORK.md`。
 
 ## 凭据与边界
 

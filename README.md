@@ -55,6 +55,8 @@
 
    数据盘如果是 FAT32 镜像，加 `--img /path/disk.img` 直接写进去（mtools，不用 root）。换新月度 ISO 时：新 ISO 放根目录，用新 ISO 重跑上面这条命令替换菜单即可，不用手改文件名或 UUID。
 
+   想少摆一次文件：`./scripts/make-ventoy-payload.sh --iso <ISO> --bundle` 在 `dist/` 生成 `qorch-ventoy-<版本>.tar.gz`（已含 `QORCH/` 与 `ventoy/ventoy_grub.cfg`），解压到 Ventoy 数据盘根目录即可（`tar -xzf qorch-ventoy-*.tar.gz -C <数据盘挂载点>`）；再加 `--with-iso` 会把官方 ISO 也放进包根，一个包全带走（体积多约 1.3 GiB）。
+
 ### 2. 启动进向导
 
 - 目标机从 U 盘启动进 Ventoy 菜单，按 **F6** 选 `qorch — CLI 装 Arch（官方 Live + CLI 外挂）`。
@@ -367,7 +369,7 @@ qorch/
 ├── scripts/
 │   ├── build.sh             mkarchiso 构建（形态 C）
 │   ├── bundle-qorch.sh      已作废（qorch 不内置 CLI，调用即报错说明原因）
-│   └── make-ventoy-payload.sh  组装 U 盘 payload；--iso 按实际 ISO 生成 ventoy_grub.cfg，可选写进 FAT 镜像
+│   └── make-ventoy-payload.sh  组装 U 盘 payload；--iso 按实际 ISO 生成 ventoy_grub.cfg，--bundle 打一键包，可选写进 FAT 镜像
 ├── tests/               validate 单测 + zh-verify 只读断言
 └── docs/                审计、流程、踩坑、验收清单、视觉规范
 ```

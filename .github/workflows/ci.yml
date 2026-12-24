@@ -52,6 +52,9 @@ jobs:
       - name: Ventoy 菜单按实际 ISO 生成（ISO 文件名 / UUID 不写死）
         run: bash tests/test_grub_cfg.sh
 
+      - name: Ventoy 一键包（--bundle / --with-iso）
+        run: bash tests/test_ventoy_bundle.sh
+
       - name: 忘拔 U 盘：EFI 条目新建分支（评审 O3）
         run: bash tests/test_prefer_disk_boot.sh
 

@@ -5,6 +5,10 @@
 #   ./scripts/make-ventoy-payload.sh                               # 只生成 payload/ventoy/QORCH/
 #   ./scripts/make-ventoy-payload.sh --iso /path/archlinux-*.iso   # 同时生成 payload/ventoy/ventoy_grub.cfg
 #   ./scripts/make-ventoy-payload.sh --iso … --img /path/x.img     # 再写进 FAT32 镜像（mtools，无需 root）
+#   ./scripts/make-ventoy-payload.sh --iso … --bundle              # 打成一键包 dist/qorch-ventoy-<版本>.tar.gz
+#   ./scripts/make-ventoy-payload.sh --iso … --bundle --with-iso   # 一键包连官方 ISO 一起带走
+#
+# 一键包解压到 Ventoy 数据盘根目录即可（里面有 QORCH/ 和 ventoy/ventoy_grub.cfg）。
 #
 # ventoy_grub.cfg 由 payload/ventoy/ventoy_grub.cfg.in 模板按实际 ISO 文件名生成，
 # 不进仓库（.gitignore）；换月度 ISO 时用新 ISO 重跑本脚本即可，不再手改文件名或 UUID。
@@ -29,14 +33,25 @@ TEMPLATE="$ROOT/payload/ventoy/ventoy_grub.cfg.in"
 GRUB_CFG="$ROOT/payload/ventoy/ventoy_grub.cfg"
 IMG=""
 ISO=""
+BUNDLE=""
+WITH_ISO=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --img) [ $# -ge 2 ] || { echo "--img 需要一个镜像路径" >&2; exit 2; }; IMG="$2"; shift 2 ;;
     --iso) [ $# -ge 2 ] || { echo "--iso 需要一个 ISO 路径" >&2; exit 2; }; ISO="$2"; shift 2 ;;
+    --bundle) BUNDLE=1; shift ;;
+    --with-iso) WITH_ISO=1; shift ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
+
+if [ -n "$BUNDLE" ] && [ -z "$ISO" ]; then
+  echo "--bundle 需要同时指定 --iso（菜单按实际 ISO 生成）" >&2; exit 2
+fi
+if [ -n "$WITH_ISO" ] && [ -z "$BUNDLE" ]; then
+  echo "--with-iso 需要配合 --bundle 使用" >&2; exit 2
+fi
 
 if [ -n "$ISO" ]; then
   [ -f "$ISO" ] || { echo "找不到 ISO：$ISO" >&2; exit 1; }
@@ -123,4 +138,28 @@ if [ -n "$IMG" ]; then
   fi
   echo "== 盘内现在 =="
   mdir -i "$IMG" ::/QORCH
+fi
+
+if [ -n "$BUNDLE" ]; then
+  ver="$(printf '%s' "$ISO_NAME" | sed -nE 's/^archlinux-(.+)-x86_64\.iso$/\1/p')"
+  [ -n "$ver" ] || ver="$(printf '%s' "$ISO_NAME" | sed -E 's/\.iso$//')"
+  suffix=""
+  [ -n "$WITH_ISO" ] && suffix="-with-iso"
+  OUT="$ROOT/dist/qorch-ventoy-${ver}${suffix}.tar.gz"
+  mkdir -p "$ROOT/dist"
+  STAGE="$(mktemp -d "${TMPDIR:-/tmp}/qorch-bundle.XXXXXX")"
+  trap 'rm -rf "$STAGE"' EXIT
+  cp -a "$DST" "$STAGE/QORCH"
+  mkdir -p "$STAGE/ventoy"
+  cp "$GRUB_CFG" "$STAGE/ventoy/ventoy_grub.cfg"
+  echo "== 打 Ventoy 一键包 $OUT =="
+  if [ -n "$WITH_ISO" ]; then
+    tar -czf "$OUT" -C "$STAGE" QORCH ventoy -C "$(cd "$(dirname "$ISO")" && pwd)" "$ISO_NAME"
+    echo "   含官方 live ISO：$ISO_NAME"
+  else
+    tar -czf "$OUT" -C "$STAGE" QORCH ventoy
+    echo "   不含 ISO：另外把官方 live ISO 放到数据盘根目录（或加 --with-iso 重打）"
+  fi
+  echo "   $(du -h "$OUT" | cut -f1)  $OUT"
+  echo "   解压到 Ventoy 数据盘根目录即可：tar -xzf $(basename "$OUT") -C <数据盘挂载点>"
 fi
